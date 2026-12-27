@@ -27,6 +27,13 @@ gboolean gst_nv_buffer_attach_surface_metadata(GstBuffer *buf, NvBufSurface *sur
 gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVideoFormat fmt,
                                       gboolean copy_host);
 GstBuffer *gst_nv_buffer_surface_view(GstBuffer *buf);
+
+/* TRUE for a device surface held in host memory (MAINSTREAM_CPU_NVMM_ALIAS). */
+gboolean gst_nv_mux_surface_is_host_alias(NvBufSurface *surf);
+
+/* Host blit of the first frame of src, a host alias, into dst[index]. */
+gboolean gst_nv_mux_blit_surface(NvBufSurface *src, const GstVideoInfo *info, NvBufSurface *dst,
+                                 guint index, gboolean enable_padding, guint interpolation_method);
 gboolean gst_nv_buffer_surface_matches(GstBuffer *buf, guint batch, guint width, guint height,
                                        NvBufSurfaceColorFormat color, NvBufSurfaceMemType mem,
                                        guint gpu_id);

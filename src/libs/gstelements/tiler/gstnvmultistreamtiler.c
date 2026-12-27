@@ -312,6 +312,27 @@ static gint build_plan(GstNvMultiStreamTiler *self, NvBufSurface *in_s, NvDsBatc
     return k;
 }
 
+static gboolean host_compose(GstNvMultiStreamTiler *self, GstBuffer *inbuf, NvBufSurface *in_s,
+                             NvDsBatchMeta *bm, GstVideoFrame *out_f);
+
+/* Host blit of a host-alias batch into a host-alias output surface. */
+static gboolean host_compose_surface(GstNvMultiStreamTiler *self, NvBufSurface *in_s,
+                                     NvDsBatchMeta *bm, NvBufSurface *dst)
+{
+    if (NvBufSurfaceMap(dst, 0, -1, NVBUF_MAP_WRITE) != 0)
+        return FALSE;
+    const NvBufSurfaceParams *sp = &dst->surfaceList[0];
+    GstVideoFrame out_f;
+    memset(&out_f, 0, sizeof(out_f));
+    out_f.info = self->out_info;
+    for (guint p = 0; p < sp->planeParams.num_planes; p++) {
+        out_f.data[p] = sp->mappedAddr.addr[p];
+        GST_VIDEO_INFO_PLANE_STRIDE(&out_f.info, p) = (gint)sp->planeParams.pitch[p];
+    }
+    gboolean ok = host_compose(self, NULL, in_s, bm, &out_f);
+    return NvBufSurfaceUnMap(dst, 0, -1) == 0 && ok;
+}
+
 /* Composes the batch into a pooled device surface. A system-memory output
  * frame receives one download of it; a memory:NVMM output buffer becomes
  * the surface descriptor. On FALSE outbuf keeps its own memory, so the host
@@ -333,7 +354,11 @@ static gboolean device_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, 
     dst = gst_nv_tiler_pool_acquire(&self->out_pool, &p);
     if (!dst)
         return FALSE;
-    if (self->out_nvmm) {
+    if (self->out_nvmm && self->compute_hw != 1 && gst_nv_tiler_is_host_alias(in_s) &&
+        gst_nv_tiler_is_host_alias(dst)) {
+        ok = host_compose_surface(self, in_s, bm, dst);
+    }
+    else if (self->out_nvmm) {
         ok = gst_nv_tiler_hip_compose(in_s, self->plan, (guint)n, dst, NULL);
     }
     else {

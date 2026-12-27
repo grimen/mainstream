@@ -525,6 +525,37 @@ gboolean gst_nv_buffer_attach_surface(GstBuffer *buf, NvBufSurface *surf, GstVid
     return ok;
 }
 
+gboolean gst_nv_mux_surface_is_host_alias(NvBufSurface *surf)
+{
+    return nvbuf_surface_host_alias_internal(surf) != 0;
+}
+
+gboolean gst_nv_mux_blit_surface(NvBufSurface *src, const GstVideoInfo *info, NvBufSurface *dst,
+                                 guint index, gboolean enable_padding, guint interpolation_method)
+{
+    if (!src || !info || NvBufSurfaceMap(src, 0, -1, NVBUF_MAP_READ) != 0)
+        return FALSE;
+    const NvBufSurfaceParams *sp = &src->surfaceList[0];
+    NvBufSurfaceColorFormat want;
+    GstVideoFrame frame;
+    memset(&frame, 0, sizeof(frame));
+    gboolean ok = gst_nv_mux_format_to_nvbuf(GST_VIDEO_INFO_FORMAT(info), &want) &&
+                  want == sp->colorFormat &&
+                  gst_video_info_set_format(&frame.info, GST_VIDEO_INFO_FORMAT(info), sp->width,
+                                            sp->height) &&
+                  GST_VIDEO_INFO_N_PLANES(&frame.info) == sp->planeParams.num_planes;
+    if (ok) {
+        frame.info.colorimetry = info->colorimetry;
+        for (guint p = 0; p < sp->planeParams.num_planes; p++) {
+            frame.data[p] = sp->mappedAddr.addr[p];
+            GST_VIDEO_INFO_PLANE_STRIDE(&frame.info, p) = (gint)sp->planeParams.pitch[p];
+        }
+        ok = gst_nv_mux_blit_frame(&frame, dst, index, enable_padding, interpolation_method);
+    }
+    NvBufSurfaceUnMap(src, 0, -1);
+    return ok;
+}
+
 GstBuffer *gst_nv_buffer_surface_view(GstBuffer *buf)
 {
     NvBufSurface *surf = gst_nv_buffer_peek_surface(buf);

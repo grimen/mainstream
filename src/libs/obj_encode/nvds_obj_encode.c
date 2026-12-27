@@ -291,6 +291,11 @@ static bool geometry(NvDsObjEncUsrArgs *args, NvBufSurface *surface, NvDsObjectM
         args->quality < 0 || args->quality > 100 ||
         (args->attachUsrMeta && !frame->base_meta.batch_meta))
         return false;
+    /* An NVMM batch that fell back to host memory maps to pixels, not to a
+     * descriptor. Refuse such a pointer before following surfaceList. */
+    if ((unsigned)surface->memType > NVBUF_MEM_CUDA_ARRAY ||
+        surface->numFilled > surface->batchSize)
+        return false;
     if (args->saveImg && args->fileNameImg[0] && !memchr(args->fileNameImg, 0, FILE_NAME_SIZE))
         return false;
     NvBufSurfaceParams *src = &surface->surfaceList[frame->batch_id];

@@ -152,6 +152,15 @@ static void rejected_inputs(NvDsObjEncCtxHandle ctx)
     frame->batch_id = 1;
     CHECK(!nvds_obj_enc_process(ctx, &args, s, obj, frame));
     frame->batch_id = 0;
+    /* A pointer to pixels instead of a descriptor, as an application gets from
+     * mapping a host-memory batch, is refused. 16 is black luma. */
+    uint64_t pixels[1024];
+    memset(pixels, 16, sizeof(pixels));
+    CHECK(!nvds_obj_enc_process(ctx, &args, (NvBufSurface *)(void *)pixels, obj, frame));
+    /* numFilled counts filled surfaces, so it cannot exceed batchSize. */
+    NvBufSurface overfilled = *s;
+    overfilled.numFilled = overfilled.batchSize + 1;
+    CHECK(!nvds_obj_enc_process(ctx, &args, &overfilled, obj, frame));
     /* NVDS_CROP_IMAGE_META needs a batch to draw user metadata from. */
     NvDsFrameMeta orphan = *frame;
     orphan.base_meta.batch_meta = NULL;

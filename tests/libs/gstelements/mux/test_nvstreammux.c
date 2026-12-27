@@ -703,6 +703,77 @@ static void test_classic_output_surface_reuse(void)
     teardown_pads(push, recv, mux);
 }
 
+static void destroy_surface(gpointer data)
+{
+    NvBufSurfaceDestroy(data);
+}
+
+/* Device frames in, a device batch out: the NVMM output maps to an NvBufSurface
+ * holding the input pixels. Without a GPU the surfaces are host memory, which
+ * MAINSTREAM_CPU_NVMM_ALIAS=1 opts into. */
+static void test_device_frame_batch_descriptor(void)
+{
+    g_setenv("MAINSTREAM_CPU_NVMM_ALIAS", "1", TRUE);
+    GstElement *mux = make_mux();
+    if (!mux)
+        return;
+    g_object_set(mux, "batch-size", 1u, "width", 16u, "height", 16u, NULL);
+    GstPad *sink = gst_element_request_pad_simple(mux, "sink_0");
+    GstPad *msrc = gst_element_get_static_pad(mux, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad(&ctx);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "device input link");
+    CHECK(gst_pad_link(msrc, recv) == GST_PAD_LINK_OK, "device output link");
+    CHECK(gst_element_set_state(mux, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_nvmm_caps(16, 16);
+    CHECK(push_preamble(push, caps), "device stream preamble");
+
+    NvBufSurfaceCreateParams p = {0};
+    p.width = p.height = 16;
+    p.colorFormat = NVBUF_COLOR_FORMAT_NV12;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *frame = NULL;
+    CHECK(NvBufSurfaceCreate(&frame, 1, &p) == 0, "create a device frame");
+    if (frame) {
+        frame->numFilled = 1;
+        CHECK(NvBufSurfaceMemSet(frame, 0, 0, 77) == 0 && NvBufSurfaceMemSet(frame, 0, 1, 128) == 0,
+              "fill the device frame");
+        GstBuffer *in = gst_buffer_new_wrapped_full(0, frame, sizeof(*frame), 0, sizeof(*frame),
+                                                    frame, destroy_surface);
+        gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(in),
+                                  g_quark_from_static_string("nvbufsurface"), frame, NULL);
+        GST_BUFFER_PTS(in) = 0;
+        CHECK(gst_pad_push(push, in) == GST_FLOW_OK, "push the device frame");
+        GstBuffer *out = wait_buf(ctx.q, 2000);
+        GstMapInfo map = GST_MAP_INFO_INIT;
+        CHECK(out && gst_buffer_map(out, &map, GST_MAP_READ), "map the batch");
+        CHECK(map.size == sizeof(NvBufSurface), "the batch maps to a surface descriptor");
+        if (map.size == sizeof(NvBufSurface)) {
+            NvBufSurface *s = (NvBufSurface *)map.data;
+            CHECK(s->numFilled == 1 && s->memType == NVBUF_MEM_CUDA_DEVICE, "one device frame");
+            CHECK(NvBufSurfaceMap(s, 0, 0, NVBUF_MAP_READ) == 0, "map the batched frame");
+            const guint8 *y = s->surfaceList[0].mappedAddr.addr[0];
+            CHECK(y && y[0] == 77 && y[15 * s->surfaceList[0].planeParams.pitch[0] + 15] == 77,
+                  "the batch holds the input pixels");
+            NvBufSurfaceUnMap(s, 0, 0);
+        }
+        if (map.memory)
+            gst_buffer_unmap(out, &map);
+        if (out)
+            gst_buffer_unref(out);
+    }
+    gst_caps_unref(caps);
+    g_async_queue_unref(ctx.q);
+    if (sink)
+        gst_object_unref(sink);
+    if (msrc)
+        gst_object_unref(msrc);
+    teardown_pads(push, recv, mux);
+    g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+}
+
 static guint8 scale_rgba_one_pixel(guint interpolation)
 {
     GstVideoInfo info;
@@ -974,6 +1045,7 @@ int main(int argc, char **argv)
     test_classic_output_surface_reuse();
     test_classic_interpolation_method();
     test_mux_output_maps_as_video();
+    test_device_frame_batch_descriptor();
     test_timeout_partial_batch();
     test_demux_splits_batch();
     test_config_file_yaml_sets_batch_size();

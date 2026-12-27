@@ -27,6 +27,9 @@ typedef enum {
 GstNvTilerPath gst_nv_tiler_select_path(guint compute_hw, gint nvbuf_memory_type,
                                         const NvBufSurface *in_s);
 
+/* TRUE when a device surface is host memory (MAINSTREAM_CPU_NVMM_ALIAS). */
+gboolean gst_nv_tiler_is_host_alias(NvBufSurface *s);
+
 /* Create parameters of a one-slot output surface: linear HIP device memory
  * (never a VA image) so the compose kernel and a host download use it directly. */
 gboolean gst_nv_tiler_output_params(NvBufSurfaceColorFormat fmt, guint width, guint height,

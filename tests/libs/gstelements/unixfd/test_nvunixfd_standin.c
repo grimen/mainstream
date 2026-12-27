@@ -1196,8 +1196,8 @@ static void test_layout_meta_malformed(void)
  * takes fixed caps only), so the element passes the event on unchanged and
  * GStreamer's own caps check refuses it at the next pad. The element itself
  * must not try to build a CAPS event from them. */
-static int g_new_caps_criticals;
-static int g_other_criticals;
+static gint g_new_caps_criticals;
+static gint g_other_criticals;
 
 static void count_criticals(const gchar *domain, GLogLevelFlags level, const gchar *message,
                             gpointer data)
@@ -1206,9 +1206,9 @@ static void count_criticals(const gchar *domain, GLogLevelFlags level, const gch
     (void)level;
     (void)data;
     if (strstr(message, "gst_event_new_caps"))
-        g_new_caps_criticals++;
+        g_atomic_int_inc(&g_new_caps_criticals);
     else
-        g_other_criticals++;
+        g_atomic_int_inc(&g_other_criticals);
 }
 
 static void test_rx_unfixed_caps_event(void)
@@ -1221,6 +1221,13 @@ static void test_rx_unfixed_caps_event(void)
     gst_element_set_state(pipe, GST_STATE_READY);
     GstElement *inner = inner_child(u);
     CHECK(inner && GST_IS_APP_SRC(inner), "appsrc stands in for unixfdsrc");
+    /* GStreamer's own accept-caps check on unfixed caps is a critical too; only
+     * the one from building a CAPS event counts here. The refused event stays
+     * sticky on the pad and the appsrc thread sends it again, so criticals are
+     * allowed until that thread has stopped. */
+    GLogLevelFlags fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK);
+    guint handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_criticals, NULL);
+    g_new_caps_criticals = g_other_criticals = 0;
     gst_element_set_state(pipe, GST_STATE_PAUSED);
     if (inner) {
         GstPad *src = gst_element_get_static_pad(inner, "src");
@@ -1228,20 +1235,15 @@ static void test_rx_unfixed_caps_event(void)
         GstCaps *any = gst_caps_new_any();
         GstEvent *ev = gst_event_new_custom(
             GST_EVENT_CAPS, gst_structure_new("GstEventCaps", "caps", GST_TYPE_CAPS, any, NULL));
-        /* GStreamer's own accept-caps check on unfixed caps is a critical
-         * too; only the one from building a CAPS event counts here. */
-        GLogLevelFlags fatal = g_log_set_always_fatal(G_LOG_FATAL_MASK);
-        guint handler = g_log_set_handler("GStreamer", G_LOG_LEVEL_CRITICAL, count_criticals, NULL);
-        g_new_caps_criticals = g_other_criticals = 0;
         gst_pad_push_event(src, ev);
-        g_log_remove_handler("GStreamer", handler);
-        g_log_set_always_fatal(fatal);
-        CHECK(g_new_caps_criticals == 0, "no CAPS event is built from unfixed caps");
         gst_caps_unref(any);
         gst_object_unref(src);
         gst_object_unref(inner);
     }
     gst_element_set_state(pipe, GST_STATE_NULL);
+    g_log_remove_handler("GStreamer", handler);
+    g_log_set_always_fatal(fatal);
+    CHECK(g_new_caps_criticals == 0, "no CAPS event is built from unfixed caps");
     gst_object_unref(u);
     gst_object_unref(pipe);
     restore_factories();

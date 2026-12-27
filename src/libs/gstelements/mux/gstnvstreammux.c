@@ -896,7 +896,8 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
     for (GList *l = items; l; l = l->next) {
         GstNvMuxItem *it = l->data;
         NvBufSurface *source = gst_nv_mux_buffer_device_surface(it->buf);
-        if (!source || (source->isImportedBuf && gst_buffer_get_size(it->buf) != 0)) {
+        if (!source || gst_nv_mux_surface_is_host_alias(source) ||
+            (source->isImportedBuf && gst_buffer_get_size(it->buf) != 0)) {
             native_device_only = FALSE;
             break;
         }
@@ -979,7 +980,11 @@ static GstBuffer *form_batch(GstNvStreamMux *mux, GList *items, GstClockTime bat
         if (!composed) {
             GstVideoFrame vf;
             all_hip = FALSE;
-            if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
+            NvBufSurface *source = gst_nv_mux_buffer_device_surface(it->buf);
+            if (source && gst_nv_mux_surface_is_host_alias(source))
+                composed = gst_nv_mux_blit_surface(source, vi, surf, bi, mux->enable_padding,
+                                                   mux->interpolation_method);
+            else if (gst_video_frame_map(&vf, vi, it->buf, GST_MAP_READ)) {
                 composed = gst_nv_mux_blit_frame(&vf, surf, bi, mux->enable_padding,
                                                  mux->interpolation_method);
                 gst_video_frame_unmap(&vf);

@@ -84,3 +84,10 @@ rebuild a private loader, a `~/.cache` wrapper directory, or a hand-written
 | Left `output-instance-mask` on the nvinfer rejection list after the key parsed. | `test_unsupported_config_key_gate` expected a failure. A successful parse replaces `NvInferCfg` (default `batch-size` 1), so the following rejected keys also failed "preserves last valid config". | Assert the portable key, and repeat `batch-size` in that config. Keep proprietary loaders and `layer-device-precision` as rejections. |
 | Passed only `libnvds_rest_server.a` into the unchanged `deepstream-server` Makefile. | REST metrics call `nvds_otel_*`. A static archive does not carry CMake `PUBLIC` link libraries, so `deepstream_server_host_rest` failed at `ld` on `nvds_otel_start`. | Pass `libnvds_otel.a` and `pkg-config --libs openssl` on that `LIBS` line. Do not edit the sample Makefile. |
 | Treated a torn Grok window during the suite as a memory leak. | At 22:00 and 22:06 on 2026-09-29 the kernel logged `amdgpu: init_user_pages: Failed to get user pages: -14` (EFAULT) while HIP tests pinned host pages on the 7900 XT. The window is on the 780M. Black bars and a leftover line of text were a half-repainted frame. There was no GPU reset, and the process did not grow. | Check `journalctl -k` for `init_user_pages` before calling it a leak. A later repaint replaces the frame. |
+
+## ROCm installed, no AMD GPU
+
+A device-memory `NvBufSurface` cannot be created on a host where ROCm finds no
+GPU, so elements that must output device memory report a flow error. Set
+`MAINSTREAM_CPU_NVMM_ALIAS=1` to run such a pipeline on the CPU: device surfaces
+are then held in host memory. The variable has no effect when a GPU is present.
