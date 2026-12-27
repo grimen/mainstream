@@ -135,10 +135,12 @@ $ NVDS_VERSION=xx bevfusion/docker_run_triton_server_bevfusion.sh bevfusion/mode
 Download nuscene subset dataset into host directory data/nuscene and mount dataset
 into target container to start the BEVFusion pipeline.
 
-The dataset (data/nuscene.tar.gz) is included in this repo via git-lfs.
-After cloning, pull the LFS data and extract:
+[mainstream change notice: the dataset is downloaded instead of stored in Git
+LFS. See patches/dataset-fetch.md.]
+The dataset (data/nuscene.tar.gz) is not stored in this repo. Download it from
+NVIDIA's public repository and extract:
 
-$ git lfs install && git lfs pull
+$ sh ../../../../scripts/fetch-datasets.sh nuscenes
 $ tar -pxvf data/nuscene.tar.gz -C data/
 
 Note: nuscene dataset is a subset of the original NuScenes dataset containing

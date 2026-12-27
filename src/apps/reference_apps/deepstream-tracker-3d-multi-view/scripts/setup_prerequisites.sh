@@ -14,6 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# mainstream change notice: assets/datasets.zip is downloaded from NVIDIA's
+# public repository when it is missing. See patches/dataset-fetch.md.
+
 # setup_prerequisites.sh - Automated prerequisites setup for MV3DT
 # This script automates all the manual setup steps described in README.md
 
@@ -154,6 +157,14 @@ setup_git_lfs() {
         log_success "Datasets already extracted"
     else
         # Extract assets if they exist
+        local fetch_script="$REPO_ROOT/../../../../scripts/fetch-datasets.sh"
+        if [[ -f "$fetch_script" ]]; then
+            log_info "Checking for assets/datasets.zip, downloading it if needed..."
+            if ! sh "$fetch_script" mv3dt; then
+                log_error "Failed to download assets/datasets.zip"
+                return 1
+            fi
+        fi
         if [[ -f "assets/datasets.zip" ]]; then
             log_info "Extracting datasets..."
             unzip -q assets/datasets.zip

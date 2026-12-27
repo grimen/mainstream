@@ -4,5 +4,6 @@ add_test(NAME platform_info_platform_info
             --repo ${CMAKE_SOURCE_DIR}/..
             --build ${CMAKE_BINARY_DIR})
 set_tests_properties(platform_info_platform_info PROPERTIES
+    LABELS hardware
     TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)

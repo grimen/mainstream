@@ -43,6 +43,16 @@ runs:
         apt-get install -y -qq ccache libjsoncpp-dev curl ca-certificates
         sh scripts/install-cpu-deps.sh
         sh scripts/install-amd-build-deps.sh
+        # Avahi serves the NMOS discovery test, onnx writes the model fixtures and
+        # cv2 decodes images for the Savant output oracle.
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends avahi-daemon
+        python3 -m pip install --break-system-packages \
+          'onnx==1.23.0' 'opencv-python-headless==4.11.0.86' 'numpy<2'
+    - name: Fetch Pinned Upstream Revision
+      # sdk_apps_source compares the sample apps with this commit.
+      shell: bash
+      run: sh .github/scripts/fetch_sdk_pin.sh
     - uses: actions/cache@v5
       if: inputs.python_samples == 'true'
       with:
@@ -84,7 +94,10 @@ runs:
       shell: bash
       env:
         DEEPSTREAM_PYTHON_APPS: /tmp/deepstream_python_apps
-      run: ctest --test-dir build --output-on-failure --timeout 300 -L '^${{ inputs.group }}$'
+      # The entry point starts Avahi for the NMOS discovery test.
+      run: |
+        sh tools/coverage/coverage-entrypoint.sh \
+          ctest --test-dir build --output-on-failure --timeout 300 -L '^${{ inputs.group }}$'
     - name: Check Library Symbols and Bindings
       if: inputs.check_symbols == 'true'
       shell: bash

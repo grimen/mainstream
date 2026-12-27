@@ -5,6 +5,7 @@ add_test(NAME lidar_fusion_lidar_fusion
             --repo ${CMAKE_SOURCE_DIR}/..
             --build ${CMAKE_BINARY_DIR})
 set_tests_properties(lidar_fusion_lidar_fusion PROPERTIES
+    LABELS hardware
     TIMEOUT 300
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
 mainstream_archive_link_env(lidar_fusion_lidar_fusion)

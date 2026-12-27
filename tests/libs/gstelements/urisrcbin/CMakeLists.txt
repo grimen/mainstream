@@ -44,7 +44,7 @@ target_compile_definitions(test_nvurisrcbin_file_eos
 add_dependencies(test_nvurisrcbin_file_eos gstnvurisrcbin gstnvv4l2dec gstnvvideoconvert)
 add_test(NAME nvurisrcbin_file_eos COMMAND test_nvurisrcbin_file_eos)
 set_tests_properties(
-    nvurisrcbin_file_eos PROPERTIES TIMEOUT 60 ENVIRONMENT
+    nvurisrcbin_file_eos PROPERTIES TIMEOUT 60 LABELS hardware ENVIRONMENT
                                     "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
 add_executable(test_nvurisrcbin_faults test_nvurisrcbin_faults.c)

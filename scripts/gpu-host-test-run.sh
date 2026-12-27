@@ -118,7 +118,7 @@ services_up() {
 
 [ "$KEEP" = 1 ] || trap services_down EXIT INT TERM
 
-# TAO fixtures name build/host and /home/jonas/Dev/mainstream-474-amd.
+# TAO fixtures name build/host and /tmp/mainstream-tao-suite.
 if [ "$BUILD" != "$ROOT/build/host" ]; then
     if [ -e "$ROOT/build/host" ] && [ ! -L "$ROOT/build/host" ]; then
         echo "note: $ROOT/build/host exists and is not $BUILD; TAO tests use build/host" >&2
@@ -126,9 +126,9 @@ if [ "$BUILD" != "$ROOT/build/host" ]; then
         ln -sfn "$BUILD" "$ROOT/build/host"
     fi
 fi
-TAO_ROOT=/home/jonas/Dev/mainstream-474-amd
+TAO_ROOT=/tmp/mainstream-tao-suite
 if [ ! -e "$TAO_ROOT" ]; then
-    ln -s "$ROOT" "$TAO_ROOT"
+    ln -sfn "$ROOT" "$TAO_ROOT"
 elif [ "$(readlink -f "$TAO_ROOT")" != "$ROOT" ]; then
     echo "note: $TAO_ROOT is not this checkout; TAO configs read fixtures from it" >&2
 fi

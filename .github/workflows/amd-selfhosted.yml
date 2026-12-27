@@ -3,6 +3,9 @@ name: AMD CI
 on:
   workflow_dispatch: {}
   push: {branches: [main]}   # not per-PR: hardware is scarce
+# The jobs only read the repository.
+permissions:
+  contents: read
 # One global queue across pushes and manual runs; never cancel an in-flight GPU run.
 concurrency:
   group: mainstream-gpu

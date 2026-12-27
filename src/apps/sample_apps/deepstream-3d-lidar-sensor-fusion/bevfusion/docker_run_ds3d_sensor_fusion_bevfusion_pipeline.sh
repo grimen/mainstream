@@ -56,11 +56,16 @@ APP_CMD="-c ${CONFIG_FILE}"
 LIDAR_FILE="data/nuscene/LIDAR_TOP/000000-LIDAR_TOP.bin"
 echo "checking nuscenes dataset, checking the first file: ${LIDAR_FILE}"
 if [[ ! -e ${LIDAR_FILE} ]]; then
+    # mainstream change notice: download the dataset when it is missing instead
+    # of reading it from Git LFS. See patches/dataset-fetch.md.
+    if [[ -f ../../../../scripts/fetch-datasets.sh ]]; then
+        sh ../../../../scripts/fetch-datasets.sh nuscenes
+    fi
     if [[ -e data/nuscene.tar.gz ]]; then
-        echo "extracting dataset from data/nuscene.tar.gz (git-lfs)"
+        echo "extracting dataset from data/nuscene.tar.gz"
         tar -pxvf data/nuscene.tar.gz -C data/ || (echo "uncompress nuscene data failed."; exit 1)
     else
-        echo "data/nuscene.tar.gz not found. Please run 'git lfs pull' first to download the dataset."
+        echo "data/nuscene.tar.gz not found. Please run scripts/fetch-datasets.sh nuscenes from the repository root first."
         exit 1
     fi
 fi

@@ -6,5 +6,5 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME stock_app_link_stock_link
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_stock_link.py
                  --build ${CMAKE_BINARY_DIR})
-set_tests_properties(stock_app_link_stock_link PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+set_tests_properties(stock_app_link_stock_link PROPERTIES LABELS hardware TIMEOUT 600 RUN_SERIAL TRUE
                      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)

@@ -28,7 +28,7 @@ add_test(NAME nvmm_urisrcbin COMMAND test_nvmm_decode_pad urisrcbin)
 add_test(NAME nvmm_cb_newpad COMMAND test_nvmm_decode_pad cb_newpad)
 set_tests_properties(
     nvmm_decoder_caps nvmm_urisrcbin nvmm_cb_newpad
-    PROPERTIES TIMEOUT 90 ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
+    PROPERTIES TIMEOUT 90 LABELS hardware ENVIRONMENT "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins")
 
 add_executable(test_nvv4l2dec_faults test_nvv4l2dec_faults.c)
 target_link_libraries(test_nvv4l2dec_faults PRIVATE gstelements_v4l2dec dl)

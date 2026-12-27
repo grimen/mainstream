@@ -13,3 +13,6 @@ foreach(_variant flow1 flow2 flow3 flow4 flow5 pipeline1 pipeline2 pipeline3 pip
         ENVIRONMENT
         "GST_PLUGIN_PATH=${CMAKE_BINARY_DIR}/gst-plugins;PYTHONPATH=${_psm_repo}/src/bindings")
 endforeach()
+# A HIP build cannot allocate device surfaces on a host without an AMD GPU, so
+# flow3 fails there. Run it with the GPU tests until the runtime handles that host.
+set_tests_properties(pyservicemaker_sample_flow3 PROPERTIES LABELS hardware)

@@ -14,7 +14,8 @@ import tempfile
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
-    "occupancy_analytics_acceptance", Path(__file__).resolve().parents[1] / "occupancy_analytics/run_acceptance.py"
+    "occupancy_analytics_acceptance",
+    Path(__file__).resolve().parents[1] / "occupancy_analytics/run_acceptance.py",
 )
 kafka_helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kafka_helper)
@@ -181,11 +182,11 @@ def main():
         raise RuntimeError(f"upstream retail app changed:\n{changed}")
     if (
         not shutil.which("java")
-        and not Path("/home/jonas/.local/share/jdk-17.0.20.1+1-jre/bin/java").is_file()
+        and not (Path.home() / ".local/share/jdk-17.0.20.1+1-jre/bin/java").is_file()
     ):
         raise RuntimeError("Java is required for Kafka acceptance")
     java_env = os.environ.copy()
-    java_home = Path(os.environ.get("JAVA_HOME", "/home/jonas/.local/share/jdk-17.0.20.1+1-jre"))
+    java_home = Path(os.environ.get("JAVA_HOME", Path.home() / ".local/share/jdk-17.0.20.1+1-jre"))
     if (java_home / "bin/java").is_file():
         java_env["JAVA_HOME"] = str(java_home)
         java_env["PATH"] = str(java_home / "bin") + os.pathsep + java_env.get("PATH", "")

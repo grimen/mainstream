@@ -105,7 +105,7 @@
         "-c",
         "tests/fixtures/tao_app_suite/configs/det_pgie.txt",
         "-i",
-        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4",
+        "file:///tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4",
         "-f"
       ],
       "source_sha256": "cd508133a2ae56f710ddecfe3d4df57a69716fb37c5f13caef3123b4336f863d",
@@ -130,7 +130,7 @@
         "-c",
         "tests/fixtures/tao_app_suite/configs/cls_pgie.txt",
         "-i",
-        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4",
+        "file:///tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4",
         "-f"
       ],
       "source_sha256": "2a9368598e19a0c3269b8d1fd705b02d3732f4d3888397efedec4ca6f2006d6c",
@@ -155,7 +155,7 @@
         "-c",
         "tests/fixtures/tao_app_suite/configs/seg_pgie.txt",
         "-i",
-        "file:///home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4",
+        "file:///tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4",
         "-f"
       ],
       "source_sha256": "a7543d02c7543af4b06b39d5b38340000fdd3501722edb23a7028b7338af2f91",
@@ -181,7 +181,7 @@
         ]
       ],
       "model_id": "c_mdx",
-      "config_sha256": "1942e5efd202eb6bc120c5c6fb6b6c6df2ded1220c11e47c2abf894abf43cfa5",
+      "config_sha256": "4a42e5eafccc19343de16cb1b452fbd0b9ae4ad877dac5a7388880cfb3b99487",
       "command": [
         "build/host/tests/apps/tao_app_suite/deepstream-mdx-perception-app",
         "-c",
@@ -219,7 +219,7 @@
       "status": "pinned",
       "expected": "standing",
       "model_id": "c_pose",
-      "config_sha256": "46f37539cb6280b503d21e2d3d5f23748669eaa30e06c4c6e1f87773b93f04b1",
+      "config_sha256": "cd8e3cdbc7830130e911b00f06ad89c0d33c8655c3e7ddce94fd400c4254a9ae",
       "command": [
         "build/host/tests/apps/tao_app_suite/deepstream-pose-classification-app",
         "tests/fixtures/tao_app_suite/configs/pose.yml"
@@ -288,7 +288,7 @@
         "/usr/bin/gst-launch-1.0",
         "-e",
         "filesrc",
-        "location=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/media/tao474.mp4",
+        "location=/tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/media/tao474.mp4",
         "!",
         "qtdemux",
         "!",
@@ -303,10 +303,10 @@
         "video/x-raw,format=RGBA,width=1920,height=1080",
         "!",
         "nvdspreprocess",
-        "config-file=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/configs/preprocess_frame.txt",
+        "config-file=/tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/configs/preprocess_frame.txt",
         "!",
         "nvinfer",
-        "config-file-path=/home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite/configs/det_pgie.txt",
+        "config-file-path=/tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite/configs/det_pgie.txt",
         "!",
         "fakesink",
         "sync=false"
@@ -331,7 +331,7 @@
       "status": "pinned",
       "expected": "ABC123",
       "model_id": "c_lpr",
-      "config_sha256": "8f035ab2b311796d0e7a065223087507ff69c5fd3742713cc6a9f8e381272f32",
+      "config_sha256": "3acecc42e43c03297336e200ad81562144188a2a113f56c1d797e3cb4d83d8b7",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",
@@ -397,7 +397,7 @@
         ]
       ],
       "model_id": "py_detection",
-      "config_sha256": "42c076646cd86caaa9f33b9fc3004d760b1ddf296490c9f59bb41c6a35cb23f7",
+      "config_sha256": "56b7335f82ab92d1e1cd2205b4649d4ba15192c5ae4d339883b560d0bf057f74",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",
@@ -431,7 +431,7 @@
       "status": "pinned",
       "expected": 0.5,
       "model_id": "py_instance_segmentation",
-      "config_sha256": "a7f58d5c7de6f06aa7896176055e3778697cf344def51819857135d032dc41d7",
+      "config_sha256": "1627a801813d941103e952e2e3916db877404420255259215314162cf1f62c55",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",
@@ -466,7 +466,7 @@
       "status": "pinned",
       "expected": 0.5,
       "model_id": "py_segmentation",
-      "config_sha256": "a969a6cdb8993daa0410982b6c5cda78976f45545b385f94d62e6d5ce6f7f5b2",
+      "config_sha256": "12456746173d16182cbbb896c204742f581b021e370450cee49c53689d280209",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",
@@ -539,7 +539,7 @@
         },
         {
           "path": "tests/fixtures/tao_app_suite/configs/py_mdx_sources.csv",
-          "sha256": "fcaf8d62c6649d54a5021f736603642dbc9f005afa54395402b84e340499fef2"
+          "sha256": "bd05bb90a6e22a5dec69abe32d92c36a5c14f8c06b1a3a84906edc04c10cbb6d"
         },
         {
           "path": "tests/apps/tao_app_suite/py_launch.py",
@@ -566,7 +566,7 @@
       "status": "pinned",
       "expected": "standing",
       "model_id": "py_pose",
-      "config_sha256": "46f37539cb6280b503d21e2d3d5f23748669eaa30e06c4c6e1f87773b93f04b1",
+      "config_sha256": "cd8e3cdbc7830130e911b00f06ad89c0d33c8655c3e7ddce94fd400c4254a9ae",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",
@@ -632,7 +632,7 @@
       "status": "pinned",
       "expected": "ABC123",
       "model_id": "py_lpr",
-      "config_sha256": "f2141e50ee6ceb424d024511ff903115331072a02d5c0074ef93811010e4888f",
+      "config_sha256": "1933713f968dcf306c14cef79ba340e3269074243edebe7aedbafb98f1ed9f01",
       "command": [
         "python3",
         "tests/apps/tao_app_suite/py_launch.py",

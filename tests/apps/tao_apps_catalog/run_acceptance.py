@@ -17,7 +17,7 @@ from pathlib import Path
 from output_oracle import validate_result
 
 ROOT = Path(__file__).resolve().parents[3]
-OLD_ROOT = "/home/jonas/Dev/mainstream-474-amd/tests/fixtures/tao_app_suite"
+OLD_ROOT = "/tmp/mainstream-tao-suite/tests/fixtures/tao_app_suite"
 
 
 def replace_key(text, key, value):
@@ -255,7 +255,11 @@ def main():
         kind = spec["kind"]
         if kind == "python":
             script = ROOT / "examples/nvidia/deepstream_tao_apps" / spec["source"]
-            command = [os.environ.get("TAO_APPS_CATALOG_PYTHON", sys.executable), str(script), str(config)]
+            command = [
+                os.environ.get("TAO_APPS_CATALOG_PYTHON", sys.executable),
+                str(script),
+                str(config),
+            ]
             if spec.get("show_mask"):
                 os.environ["SHOW_MASK"] = "1"
         else:

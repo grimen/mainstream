@@ -76,6 +76,7 @@ if(TARGET nvdsgst_meta AND TARGET nvds_yml_parser AND TARGET gstnvinfer AND TARG
             --repo ${CMAKE_SOURCE_DIR}/..
             --build ${CMAKE_BINARY_DIR})
   set_tests_properties(tao_apps_stock_tao_apps PROPERTIES
+    LABELS hardware
     TIMEOUT 1800
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
 endif()

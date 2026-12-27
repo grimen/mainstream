@@ -1130,7 +1130,7 @@ int main()
     if (const char *opt = getenv("MAINSTREAM_TEST_REID_MIGRAPHX"); opt && !strcmp(opt, "1")) {
         void *mgx = load_mgx();
         const char *onnx = TINY_REID_ONNX;
-        struct stat model_stat{};
+        struct stat model_stat {};
         if (!mgx) {
             CHECK(false, "requested MIGraphX runtime missing");
         }
@@ -1162,16 +1162,17 @@ int main()
                 }
                 else {
                     /* Without an AMD GPU the provider compiles for the
-                     * reference target, but inference stages host tensors
-                     * through HIP: no embedding, association by geometry. */
+                     * reference target and keeps host tensors on the host:
+                     * the model still produces an embedding. */
                     CHECK(!strcmp(provider_compile_target(), "ref"),
                           "no GPU device: reference compile target");
                     Batch b;
                     b.alloc(1);
                     for (NvMOTFrameNum fn = 1; fn <= 2; fn++)
                         CHECK(observe_one(mx, b, 1, fn, {10.f, 10.f, 50.f, 50.f}, 220, 20) != 0,
-                              "geometry tracking without an embedding");
-                    CHECK(reid_mgx_success_count() == before, "no embedding without a device");
+                              "tracking on the reference target");
+                    CHECK(reid_mgx_success_count() > before,
+                          "the reference target produced a model embedding");
                 }
                 /* A changed model shape reloads the model; tracks remain. */
                 CHECK(NvMOT_UpdateParams(mx, "inferDims=3,16,8\nreidFeatureSize=0\n") ==

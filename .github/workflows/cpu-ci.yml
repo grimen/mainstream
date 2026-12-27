@@ -8,6 +8,9 @@ on:
   pull_request:
   push:
     branches: [main]
+# The jobs only read the repository.
+permissions:
+  contents: read
 concurrency:
   group: cpu-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -17,7 +20,6 @@ env:
 jobs:
   lint:
     name: CPU / Lint
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     steps:
@@ -43,7 +45,6 @@ jobs:
 
   boundary:
     name: CPU / Closed Library Link Check
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check Out Source
@@ -53,7 +54,6 @@ jobs:
 
   unit:
     name: CPU / Unit Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -68,7 +68,6 @@ jobs:
 
   conformance:
     name: CPU / Conformance Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -83,7 +82,6 @@ jobs:
 
   native-samples:
     name: CPU / Native Sample Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -98,7 +96,6 @@ jobs:
 
   python-samples:
     name: CPU / Python Sample Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -115,7 +112,6 @@ jobs:
 
   service-maker-samples:
     name: CPU / Service Maker Sample Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -130,7 +126,6 @@ jobs:
 
   bindings:
     name: CPU / Bindings and Symbols
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -148,7 +143,6 @@ jobs:
 
   parity:
     name: CPU / Contract Tests
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     steps:
@@ -163,7 +157,6 @@ jobs:
 
   coverage:
     name: CPU / Native Coverage
-    if: vars.MAINSTREAM_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     container: rocm/dev-ubuntu-24.04:7.2
     env:
@@ -185,9 +178,11 @@ jobs:
       - name: Install AMD Build Dependencies
         run: sh scripts/install-amd-build-deps.sh
       - name: Install Coverage Collector
-        run: python3 -m pip install --break-system-packages 'gcovr==8.8' 'onnx==1.23.0' 'numpy<2'
+        run: sh tools/coverage/install-coverage-deps.sh
+      - name: Fetch Pinned Upstream Revision
+        run: sh .github/scripts/fetch_sdk_pin.sh
       - name: Run Native CPU Coverage
-        run: sh scripts/coverage.sh
+        run: sh tools/coverage/coverage-entrypoint.sh sh scripts/coverage.sh
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v6
         with:
@@ -203,7 +198,7 @@ jobs:
 
   required:
     name: CPU / Required Checks
-    if: always() && vars.MAINSTREAM_CI_ENABLED == 'true'
+    if: always()
     needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity, coverage]
     runs-on: ubuntu-24.04
     steps:

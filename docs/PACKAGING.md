@@ -84,7 +84,9 @@ Releases use Conventional Commit titles from squash-merged PRs and
 
 1. A push to `main` lets release-please create or update a release PR. The PR
    updates `.release-please-manifest.json` and `docs/RELEASES.md`. The upstream
-   NVIDIA `CHANGELOG.md` is not used for Mainstream releases.
+   NVIDIA `CHANGELOG.md` is not used for Mainstream releases. The workflow then runs
+   `packaging/release/old_references.py`, because issue numbers in commits from before
+   2026-12-24 belong to the earlier private repository.
 2. Review the proposed semantic version, compatibility notes, documented
    exceptions, and changelog. Before 1.0, feature and breaking releases use minor
    versions; fixes use patch versions.

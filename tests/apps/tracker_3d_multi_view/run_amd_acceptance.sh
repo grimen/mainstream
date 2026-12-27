@@ -101,7 +101,7 @@ pose_engine="$dataset/models/bodypose3dnet_accuracy.onnx_b1_gpu0_fp16.engine"
 labels="$sample/models/PeopleNetTransformer/detector_labels.txt"
 manifest="$repo/tests/fixtures/tracker_3d_multi_view/manifest.json"
 kafka_home=/tmp/tracker_3d_multi_view-kafka/kafka_2.13-3.9.1
-java_home=/home/jonas/.local/share/jdk-17.0.20.1+1-jre
+java_home=$HOME/.local/share/jdk-17.0.20.1+1-jre
 scratch=${TRACKER_3D_MULTI_VIEW_SCRATCH:-${TMPDIR:-/tmp}}
 mkdir -p "$scratch"
 run=$(mktemp -d "$scratch/tracker_3d_multi_view-run-XXXXXX")
