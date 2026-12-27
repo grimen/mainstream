@@ -38,9 +38,11 @@ using CoptsDestroy = migraphx_status (*)(migraphx_compile_options_t);
 using CoptsOffload = migraphx_status (*)(migraphx_compile_options_t, bool);
 using TargetCreate = migraphx_status (*)(migraphx_target_t *, const char *);
 using TargetDestroy = migraphx_status (*)(migraphx_target_t);
-using ProgCompile = migraphx_status (*)(migraphx_program_t, migraphx_target_t, migraphx_compile_options_t);
+using ProgCompile = migraphx_status (*)(migraphx_program_t, migraphx_target_t,
+                                        migraphx_compile_options_t);
 using ProgDestroy = migraphx_status (*)(migraphx_program_t);
-using ShapeCreate = migraphx_status (*)(migraphx_shape_t *, migraphx_shape_datatype_t, size_t *, size_t);
+using ShapeCreate = migraphx_status (*)(migraphx_shape_t *, migraphx_shape_datatype_t, size_t *,
+                                        size_t);
 using ShapeDestroy = migraphx_status (*)(migraphx_shape_t);
 using ArgCreate = migraphx_status (*)(migraphx_argument_t *, const_migraphx_shape_t, void *);
 using ArgDestroy = migraphx_status (*)(migraphx_argument_t);
@@ -48,8 +50,10 @@ using ArgBuffer = migraphx_status (*)(char **, const_migraphx_argument_t);
 using ArgShape = migraphx_status (*)(const_migraphx_shape_t *, const_migraphx_argument_t);
 using ParamsCreate = migraphx_status (*)(migraphx_program_parameters_t *);
 using ParamsDestroy = migraphx_status (*)(migraphx_program_parameters_t);
-using ParamsAdd = migraphx_status (*)(migraphx_program_parameters_t, const char *, const_migraphx_argument_t);
-using Run = migraphx_status (*)(migraphx_arguments_t *, migraphx_program_t, migraphx_program_parameters_t);
+using ParamsAdd = migraphx_status (*)(migraphx_program_parameters_t, const char *,
+                                      const_migraphx_argument_t);
+using Run = migraphx_status (*)(migraphx_arguments_t *, migraphx_program_t,
+                                migraphx_program_parameters_t);
 using ArgsDestroy = migraphx_status (*)(migraphx_arguments_t);
 using ArgsSize = migraphx_status (*)(size_t *, migraphx_arguments_t);
 using ArgsGet = migraphx_status (*)(const_migraphx_argument_t *, migraphx_arguments_t, size_t);
@@ -130,7 +134,8 @@ bool load_mgx(Mgx *api)
     BIND(shape_type, "migraphx_shape_type");
     BIND(shape_bytes, "migraphx_shape_bytes");
 #undef BIND
-    return api->parse && api->opts_create && api->compile && api->run && api->arg_create && api->params_add;
+    return api->parse && api->opts_create && api->compile && api->run && api->arg_create &&
+           api->params_add;
 }
 
 bool ensure_program(Mgx *api, const std::string &path)
@@ -226,8 +231,8 @@ extern "C" gboolean gst_nvds3d_lidar_infer(GstBuffer *buf, const GstNvDs3dCfg *c
         return FALSE;
     ds3d::GuardDataMap map(*ref);
     ds3d::FrameGuard points;
-    if (!map.hasData(ds3d::kLidarXYZI) || !ds3d::isGood(map.getGuardData(ds3d::kLidarXYZI, points)) ||
-        !points)
+    if (!map.hasData(ds3d::kLidarXYZI) ||
+        !ds3d::isGood(map.getGuardData(ds3d::kLidarXYZI, points)) || !points)
         return FALSE;
     const auto &shape = points->shape();
     if (shape.numDims != 2 || shape.d[0] != 204800 || shape.d[1] != 4)
@@ -254,9 +259,11 @@ extern "C" gboolean gst_nvds3d_lidar_infer(GstBuffer *buf, const GstNvDs3dCfg *c
     bool ok = false;
     std::vector<float> boxes;
     int box_count = 0;
-    if (api->shape_create(&point_shape, migraphx_shape_float_type, point_lens, 3) != migraphx_status_success)
+    if (api->shape_create(&point_shape, migraphx_shape_float_type, point_lens, 3) !=
+        migraphx_status_success)
         goto done;
-    if (api->shape_create(&count_shape, migraphx_shape_int32_type, count_lens, 1) != migraphx_status_success)
+    if (api->shape_create(&count_shape, migraphx_shape_int32_type, count_lens, 1) !=
+        migraphx_status_success)
         goto done;
     if (api->arg_create(&point_arg, point_shape, host.data()) != migraphx_status_success)
         goto done;
@@ -293,7 +300,8 @@ extern "C" gboolean gst_nvds3d_lidar_infer(GstBuffer *buf, const GstNvDs3dCfg *c
             if (dtype == migraphx_shape_float_type) {
                 boxes.resize(bytes / sizeof(float));
                 std::memcpy(boxes.data(), raw, bytes);
-            } else if (dtype == migraphx_shape_int32_type && bytes >= sizeof(int32_t)) {
+            }
+            else if (dtype == migraphx_shape_int32_type && bytes >= sizeof(int32_t)) {
                 std::memcpy(&box_count, raw, sizeof(int32_t));
             }
         }
