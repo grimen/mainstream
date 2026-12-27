@@ -551,7 +551,7 @@ Not planned for now: BEVFusion/V2XFusion and other DS3D lidar fusion, NanoSAM, n
 - [ ] **AMD Instinct validation** on MI210/MI300X: VCN encode matrix, AV1, multi-GPU
 - [ ] RDNA4 (RX 9070/9060) validation
 - [ ] Published benchmarks (streams per GPU, latency) against DeepStream on comparable NVIDIA cards
-- [ ] Publish public packages and container image to GHCR (`v0.1.0-rc1` pre-release is tagged; public image/CLI upload runs once repository visibility is public)
+- [ ] Publish public packages and container image to GHCR (publishing a [release](https://github.com/grimen/mainstream/releases) builds and uploads the image and the CLI)
 - [ ] 1.0 release
 
 ### Later (phase 6 and beyond)
@@ -661,7 +661,7 @@ training product, is out of scope.
 <details>
 <summary><b>Is it production-ready?</b></summary>
 
-Not yet. It is pre-1.0 (`v0.1.0-rc1` preview tagged). Phase 5 (stress tests, leak hunting,
+Not yet. It is pre-1.0 ([releases](https://github.com/grimen/mainstream/releases)). Phase 5 (stress tests, leak hunting,
 same-class NVIDIA benchmarks) comes before 1.0.
 </details>
 

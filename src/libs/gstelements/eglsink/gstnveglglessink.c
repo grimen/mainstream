@@ -270,6 +270,27 @@ static GstStateChangeReturn gst_nv_eglglessink_change_state(GstElement *element,
     return ret;
 }
 
+static void gst_nv_eglglessink_finish_playing(GstElement *element, gpointer user_data)
+{
+    (void)user_data;
+    GST_STATE_LOCK(element);
+    if (GST_STATE_TARGET(element) == GST_STATE_PLAYING && GST_STATE(element) == GST_STATE_PAUSED &&
+        GST_STATE_PENDING(element) == GST_STATE_VOID_PENDING)
+        gst_element_set_state(element, GST_STATE_PLAYING);
+    GST_STATE_UNLOCK(element);
+}
+
+/* A GstBaseSink goes on to PLAYING by itself after its first buffer. A GstBin stops
+ * at PAUSED and relies on its parent, but a pipeline that is already PLAYING does not
+ * set it again. The state lock cannot be taken here, so finish on another thread. */
+static void gst_nv_eglglessink_handle_message(GstBin *bin, GstMessage *message)
+{
+    gboolean done = GST_MESSAGE_TYPE(message) == GST_MESSAGE_ASYNC_DONE;
+    GST_BIN_CLASS(gst_nv_eglglessink_parent_class)->handle_message(bin, message);
+    if (done && GST_STATE_TARGET(bin) == GST_STATE_PLAYING)
+        gst_element_call_async(GST_ELEMENT(bin), gst_nv_eglglessink_finish_playing, NULL, NULL);
+}
+
 static void gst_nv_eglglessink_set_property(GObject *obj, guint prop_id, const GValue *value,
                                             GParamSpec *pspec)
 {
@@ -368,6 +389,7 @@ static void gst_nv_eglglessink_class_init(GstNvEglGlesSinkClass *klass)
     gobject_class->set_property = gst_nv_eglglessink_set_property;
     gobject_class->get_property = gst_nv_eglglessink_get_property;
     element_class->change_state = GST_DEBUG_FUNCPTR(gst_nv_eglglessink_change_state);
+    GST_BIN_CLASS(klass)->handle_message = GST_DEBUG_FUNCPTR(gst_nv_eglglessink_handle_message);
 
     gst_element_class_set_static_metadata(element_class, "NvEglGlesSink", "Sink/Video",
                                           "DeepStream-compatible EGL/GLES sink (host fallback)",

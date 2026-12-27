@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <mutex>
+
 #define OSD_DEV_ATLAS_SLOTS 32
 
 static OsdGpuXferStats g_xfer;
@@ -36,6 +38,8 @@ struct DevAtlas {
 
 static struct DevAtlas g_dev_atlas[OSD_DEV_ATLAS_SLOTS];
 static struct DevAtlas *g_dev_overflow;
+/* Every stream's OSD element shares the device atlases. */
+static std::mutex g_dev_lock;
 
 int osd_gpu_available(void)
 {
@@ -53,6 +57,7 @@ void osd_gpu_xfer_stats(OsdGpuXferStats *out)
 
 void osd_gpu_xfer_reset(void)
 {
+    std::lock_guard<std::mutex> lock(g_dev_lock);
     for (int i = 0; i < OSD_DEV_ATLAS_SLOTS; i++) {
         if (g_dev_atlas[i].live && g_dev_atlas[i].dev) {
             (void)hipSetDevice(g_dev_atlas[i].gpu_id);
@@ -98,6 +103,7 @@ static int ensure_dev_atlas(int gpu_id, unsigned font_size, const char *font_nam
     const OsdTextAtlas *host;
     uint8_t *fresh = NULL;
     size_t bytes;
+    std::lock_guard<std::mutex> lock(g_dev_lock);
     font_key(key, sizeof(key), font_name);
     for (int i = 0; i < OSD_DEV_ATLAS_SLOTS; i++) {
         struct DevAtlas *s = &g_dev_atlas[i];

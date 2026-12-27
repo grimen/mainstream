@@ -3,6 +3,7 @@
 /* Contract checks for the size-aware OSD glyph atlas. See docs/taskpackets/349-gpu-text.md. */
 #include "osd_text.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -583,6 +584,52 @@ static void test_font_fallbacks(void)
     }
 }
 
+#define ACQUIRE_THREADS 8
+
+struct acquire_job {
+    pthread_barrier_t *start;
+    const OsdTextAtlas *atlas;
+};
+
+static void *acquire_thread(void *data)
+{
+    struct acquire_job *job = data;
+    pthread_barrier_wait(job->start);
+    job->atlas = osd_text_atlas_acquire(24, "Serif");
+    return NULL;
+}
+
+/* A pipeline draws each stream on its own thread, and all of them share the cache.
+ * The first request for a font must give every thread the same finished atlas. */
+static void test_concurrent_acquire(void)
+{
+    for (int round = 0; round < 200 && !g_fail; round++) {
+        pthread_t threads[ACQUIRE_THREADS];
+        struct acquire_job jobs[ACQUIRE_THREADS];
+        pthread_barrier_t start;
+        int iw = 0, ih = 0;
+        osd_text_cache_reset();
+        pthread_barrier_init(&start, NULL, ACQUIRE_THREADS);
+        for (int i = 0; i < ACQUIRE_THREADS; i++) {
+            jobs[i].start = &start;
+            jobs[i].atlas = NULL;
+            if (pthread_create(&threads[i], NULL, acquire_thread, &jobs[i]) != 0) {
+                fprintf(stderr, "FAIL: cannot start a thread\n");
+                exit(1);
+            }
+        }
+        for (int i = 0; i < ACQUIRE_THREADS; i++)
+            pthread_join(threads[i], NULL);
+        pthread_barrier_destroy(&start);
+        CHECK(jobs[0].atlas != NULL, "concurrent request returns an atlas");
+        for (int i = 1; i < ACQUIRE_THREADS; i++)
+            CHECK(jobs[i].atlas == jobs[0].atlas, "threads share one atlas");
+        CHECK(osd_text_atlas_rasters() == 1, "one font and size is drawn once");
+        CHECK(osd_text_glyph_ink(jobs[0].atlas, 'H', &iw, &ih) == 1, "shared atlas has ink");
+    }
+    osd_text_cache_reset();
+}
+
 int main(void)
 {
     test_sizes();
@@ -594,6 +641,7 @@ int main(void)
     test_draw_many();
     test_many_sizes();
     test_font_fallbacks();
+    test_concurrent_acquire();
     if (g_fail) {
         fprintf(stderr, "%d checks failed\n", g_fail);
         return 1;

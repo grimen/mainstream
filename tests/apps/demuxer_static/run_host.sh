@@ -62,8 +62,10 @@ generate() {
         fail "clip generation failed"
     [ -s "$1" ] || fail "generated clip empty"
 }
-generate "$work/stream0.mp4" 20 18
-generate "$work/stream1.mp4" 24 1
+# The second stream joins once its file is opened. The first must still be playing
+# then, or the sample sees every branch end and exits, so neither clip is very short.
+generate "$work/stream0.mp4" 200 18
+generate "$work/stream1.mp4" 240 1
 
 cat >"$work/infer.txt" <<EOF
 [property]
