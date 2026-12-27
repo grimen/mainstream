@@ -92,5 +92,5 @@ target_include_directories(deepstream_test5_nvidia BEFORE PRIVATE "${APP_TEST5_M
 add_test(NAME app_test5_mains_nvidia_mains
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mains.py
                  --build ${CMAKE_BINARY_DIR})
-set_tests_properties(app_test5_mains_nvidia_mains PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+set_tests_properties(app_test5_mains_nvidia_mains PROPERTIES LABELS hardware TIMEOUT 600 RUN_SERIAL TRUE
                      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)

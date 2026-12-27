@@ -23,12 +23,8 @@ add_test(NAME dsexample COMMAND test_dsexample)
 set_tests_properties(dsexample PROPERTIES TIMEOUT 60)
 
 # dsexample_copy_rgba with NvBufSurface calls wrapped for fault injection.
-pkg_check_modules(OPENCV5 QUIET opencv5)
 add_executable(test_dsexample_rgba test_dsexample_rgba.c opencv_alloc_fault.cpp)
 target_link_libraries(test_dsexample_rgba PRIVATE gstelements_dsexample PkgConfig::GST)
-if(OPENCV5_FOUND)
-    target_include_directories(test_dsexample_rgba PRIVATE ${OPENCV5_INCLUDE_DIRS})
-endif()
 set_target_properties(test_dsexample_rgba PROPERTIES LINKER_LANGUAGE CXX)
 target_compile_options(test_dsexample_rgba PRIVATE -Wall -Wextra -Werror)
 target_link_options(

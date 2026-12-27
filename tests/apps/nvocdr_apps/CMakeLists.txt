@@ -37,6 +37,7 @@ if(TARGET nvdsgst_meta AND TARGET nvds_yml_parser AND TARGET ms_cudart)
             --app ${CMAKE_CURRENT_BINARY_DIR}/deepstream-nvocdr-app
             --lib ${CMAKE_BINARY_DIR}/libs/nvocdr/libnvocdr_impl.so)
   set_tests_properties(nvocdr_apps_nvocdr PROPERTIES
+    LABELS hardware
     TIMEOUT 600
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/..)
 endif()
