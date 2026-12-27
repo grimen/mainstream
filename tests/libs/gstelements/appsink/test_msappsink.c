@@ -89,8 +89,10 @@ static void check_eos_callback(void)
     CHECK(msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS, "pipeline EOS");
     if (msg)
         gst_message_unref(msg);
-    CHECK(eos_seen == 1, "new-sample emitted once on EOS");
+    /* The EOS message is posted before the sink emits new-sample. Going to NULL
+     * waits for the streaming thread, so the count is final after it. */
     gst_element_set_state(pipe, GST_STATE_NULL);
+    CHECK(eos_seen == 1, "new-sample emitted once on EOS");
     gst_object_unref(bus);
     gst_object_unref(pipe);
 }

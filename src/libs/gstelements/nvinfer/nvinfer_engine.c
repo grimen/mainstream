@@ -3950,10 +3950,10 @@ static NvInferPrimaryResult infer_primary_chunk(NvInferEngine *e, NvDsBatchMeta 
                                                 guint n, gboolean *attached)
 {
     guint configured = nvinfer_engine_primary_capacity(e);
+#ifdef MAINSTREAM_HAVE_HIP
     int C = e->cfg.infer_c;
     int H = e->cfg.infer_h;
     int W = e->cfg.infer_w;
-#ifdef MAINSTREAM_HAVE_HIP
     const char *stage = "batch allocation";
     size_t sample_bytes = (size_t)C * (size_t)H * (size_t)W * sizeof(float);
     size_t bytes = sample_bytes * (size_t)configured;

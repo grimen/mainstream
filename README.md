@@ -3,9 +3,13 @@
 </p>
 
 <p align="center">
-  <b>Run DeepStream apps on any GPU.</b><br>
+  <b>Run DeepStream apps on any GPU.*</b><br>
   Real-time video analytics, computer vision and AI inference with the<br>
   NVIDIA DeepStream 9.1 API on open backends: AMD (ROCm) today, Intel next.
+</p>
+
+<p align="center">
+  <sub>* Today that means AMD, with one card tested regularly: the Radeon RX 7900 XT. Intel is planned. See <a href="#select-your-gpu">Select your GPU</a>.</sub>
 </p>
 
 <p align="center">
@@ -82,7 +86,7 @@ binaries stayed closed.
 
 **The approach.** mainstream maps the DeepStream API 1:1 instead of inventing a new
 one, because a new API would mean a rewrite for every existing app. It forks those
-Apache-2.0 sources with history and keeps every public header, element name, property,
+Apache-2.0 sources (tag `v9.1.0`) and keeps every public header, element name, property,
 config key and Python binding exactly as published. It replaces only the layers that
 need NVIDIA hardware. This
 is not a clean-room clone that guesses at behaviour, and it is not a CUDA translation
@@ -229,7 +233,7 @@ still street photo. The Savant demo tracks objects through a 306 s traffic clip.
 the RX 7900 XT: a clean `ds-setup` takes about 2.5 minutes, and the Savant demo runs all
 9,184 frames at about 35–43 FPS (Debug or Release build). `ds-setup` installs host packages only when
 the dependency check fails. Without a GPU, the DeepStream demo falls back to a labelled
-CPU video demo with no inference.
+CPU video demo with no inference; that one needs no ROCm either.
 
 The `just` recipes wrap the user CLI, which you can also call directly:
 
@@ -272,7 +276,7 @@ JSON output, and quick-versus-release benchmarks. The manual developer workflow 
 | | Requirement |
 |---|---|
 | OS | x86-64 Linux with `apt` or `pacman` (the dependency script supports both) |
-| GPU | An AMD Radeon RX 7900 series card for the full stack. Unit tests run on any Linux or macOS machine without a GPU |
+| GPU | An AMD Radeon RX 7900 series card for the full stack. The CPU demo needs neither a GPU nor ROCm. The test suite builds against ROCm, but its CPU tests run without a GPU |
 | Drivers | ROCm 7.2 in `/opt/rocm` (HIP, MIGraphX), Mesa with the `radeonsi` VA-API driver, libva ≥ 1.24 |
 | Tools | `git`, `cmake`, a C/C++ compiler, Python 3, GStreamer with `gst-plugins-bad` (`va`) and `gst-libav` |
 
@@ -518,7 +522,7 @@ The full list of nvinfer keys and how each is handled is in
 
 ### Done
 
-- [x] Fork of DeepStream 9.1 with upstream history, API unchanged
+- [x] Fork of DeepStream 9.1 (upstream tag `v9.1.0`), API unchanged
 - [x] `NvBufSurface` on VA-API/DMABUF with zero-copy HIP import
 - [x] HIP kernels for convert, scale, OSD and ROI crop
 - [x] `nvinfer` on MIGraphX: primary, secondary, ROI, DBScan/NMS clustering, tensor metadata, and on-the-fly `model-engine-file` live reload (`"model-updated"` signal)
@@ -537,7 +541,7 @@ The full list of nvinfer keys and how each is handled is in
 
 ### Now
 
-- [ ] Savant HEVC encode stability on VCN ([#1214](https://github.com/grimen/mainstream/issues/1214))
+- [ ] Savant HEVC encode stability on VCN ([#13](https://github.com/grimen/mainstream/issues/13))
 
 Not planned for now: BEVFusion/V2XFusion and other DS3D lidar fusion, NanoSAM, nvOCDR, TAO's custom CUDA ROI kernel, multi-GPU NVLink and RealSense depth. They stay listed as explicit exceptions in the parity report.
 

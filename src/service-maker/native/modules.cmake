@@ -37,9 +37,11 @@ sm_module(resnet_tensor_parser
           INCLUDES ${CMAKE_SOURCE_DIR}/libs/gstelements/nvinfer
           LIBS nvds_inferutils)
 # The feeder's cudaMalloc/cudaMemcpy run on HIP through ms_cudart.
-sm_module(sample_video_feeder
-          INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/module_shims
-          LIBS ms_cudart)
+if(TARGET ms_cudart)
+    sm_module(sample_video_feeder
+              INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/module_shims
+              LIBS ms_cudart)
+endif()
 # The ds3d feeder and renderer run on the open ds3d runtime.
 if(TARGET gstelements_ds3d)
     sm_module(lidar_feeder INCLUDES ${CMAKE_SOURCE_DIR}/../includes/ds3d/common
