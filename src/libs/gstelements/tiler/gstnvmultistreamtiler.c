@@ -354,8 +354,7 @@ static gboolean device_compose(GstNvMultiStreamTiler *self, NvBufSurface *in_s, 
     dst = gst_nv_tiler_pool_acquire(&self->out_pool, &p);
     if (!dst)
         return FALSE;
-    if (self->out_nvmm && self->compute_hw != 1 && gst_nv_tiler_is_host_alias(in_s) &&
-        gst_nv_tiler_is_host_alias(dst)) {
+    if (self->out_nvmm && gst_nv_tiler_is_host_alias(in_s) && gst_nv_tiler_is_host_alias(dst)) {
         ok = host_compose_surface(self, in_s, bm, dst);
     }
     else if (self->out_nvmm) {
@@ -611,8 +610,9 @@ static GstFlowReturn gst_nvmultistreamtiler_transform(GstBaseTransform *base, Gs
     path = gst_nv_tiler_select_path(self->compute_hw, self->nvbuf_memory_type, in_s);
     ok = path != GST_NV_TILER_PATH_HOST && device_compose(self, in_s, bm, outbuf);
     if (!ok) {
-        /* GPU preference must not silently host-blit a failed HIP compose. */
-        if (path == GST_NV_TILER_PATH_DEVICE_ONLY)
+        /* GPU preference must not silently host-blit a failed HIP compose. A
+         * host alias is the explicit opt-in to run without a GPU. */
+        if (path == GST_NV_TILER_PATH_DEVICE_ONLY && !gst_nv_tiler_is_host_alias(in_s))
             return GST_FLOW_ERROR;
         if (!gst_video_frame_map(&out_f, &self->out_info, outbuf, GST_MAP_WRITE))
             return GST_FLOW_ERROR;

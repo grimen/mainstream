@@ -543,13 +543,14 @@ static void test_nvmm_only_peer_gets_nvmm(void)
 /* A device batch gives an NVMM peer a buffer that maps to the composed
  * one-frame NvBufSurface. Without a GPU both surfaces are host memory, which
  * MAINSTREAM_CPU_NVMM_ALIAS=1 opts into. */
-static void test_nvmm_descriptor_from_device_batch(void)
+static void check_nvmm_descriptor_from_device_batch(guint compute_hw)
 {
     g_setenv("MAINSTREAM_CPU_NVMM_ALIAS", "1", TRUE);
     GstElement *tiler = make_tiler();
     if (!tiler)
         return;
-    g_object_set(tiler, "rows", 1, "columns", 2, "width", 64, "height", 32, NULL);
+    g_object_set(tiler, "rows", 1, "columns", 2, "width", 64, "height", 32, "compute-hw",
+                 compute_hw, NULL);
     GstPad *sink = gst_element_get_static_pad(tiler, "sink");
     GstPad *src = gst_element_get_static_pad(tiler, "src");
     RecvCtx ctx = {.q = g_async_queue_new()};
@@ -583,6 +584,13 @@ static void test_nvmm_descriptor_from_device_batch(void)
         gst_buffer_unref(out);
     teardown(push, recv, tiler, sink, src, caps, ctx.q);
     g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+}
+
+/* Auto and GPU; deepstream-test3 asks for the GPU on every discrete-GPU host. */
+static void test_nvmm_descriptor_from_device_batch(void)
+{
+    check_nvmm_descriptor_from_device_batch(0);
+    check_nvmm_descriptor_from_device_batch(1);
 }
 
 /* DeepStream's tiler emits memory:NVMM, and nvdsosd draws on NVMM surfaces,
