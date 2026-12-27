@@ -151,10 +151,17 @@ static gboolean gst_nv_dsudp_gio_src_unlock(GstBaseSrc *bsrc)
     return TRUE;
 }
 
+/* The streaming thread calls this for the last change to PLAYING, and that can come
+ * after a stop has already cancelled the next receive. Undoing the cancel then would
+ * leave the receive waiting and the stop waiting for it. The next change to PLAYING
+ * calls this again. */
 static gboolean gst_nv_dsudp_gio_src_unlock_stop(GstBaseSrc *bsrc)
 {
     GstNvDsUdpGioSrc *self = GST_NV_DSUDP_GIO_SRC(bsrc);
-    g_cancellable_reset(self->cancellable);
+    g_mutex_lock(&bsrc->live_lock);
+    if (bsrc->live_running)
+        g_cancellable_reset(self->cancellable);
+    g_mutex_unlock(&bsrc->live_lock);
     return TRUE;
 }
 
