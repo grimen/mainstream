@@ -21,6 +21,11 @@ GstNvTilerPath gst_nv_tiler_select_path(guint compute_hw, gint nvbuf_memory_type
                                                             : GST_NV_TILER_PATH_HOST;
 }
 
+gboolean gst_nv_tiler_is_host_alias(NvBufSurface *s)
+{
+    return nvbuf_surface_host_alias_internal(s) != 0;
+}
+
 gboolean gst_nv_tiler_output_params(NvBufSurfaceColorFormat fmt, guint width, guint height,
                                     guint gpu_id, NvBufSurfaceCreateParams *out)
 {

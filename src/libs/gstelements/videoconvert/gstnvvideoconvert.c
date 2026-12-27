@@ -543,8 +543,8 @@ static gboolean gst_nvvideoconvert_set_descriptor(GstBuffer *outbuf, NvBufSurfac
         NvBufSurfaceDestroy(surface);
         return FALSE;
     }
-    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(descriptor),
-                              gst_nv_convert_descriptor_quark(), surface, NULL);
+    gst_mini_object_set_qdata(GST_MINI_OBJECT_CAST(descriptor), gst_nv_convert_descriptor_quark(),
+                              surface, NULL);
     GQuark quark = gst_nv_convert_pool_memory_quark();
     if (outbuf->pool &&
         G_TYPE_CHECK_INSTANCE_TYPE(outbuf->pool, gst_nv_convert_output_pool_get_type()) &&
@@ -697,8 +697,9 @@ static GstFlowReturn gst_nvvideoconvert_finish_device_output(GstNvVideoConvert *
 {
     if (self->out_dmabuf_caps) {
         NvBufSurfaceMapParams params;
+        /* fd 0 marks a surface without a DMABuf, such as a host NVMM alias. */
         if (out_s->numFilled != 1 || NvBufSurfaceGetMapParams(out_s, 0, &params) != 0 ||
-            params.fd > G_MAXINT || params.totalSize == 0 ||
+            params.fd == 0 || params.fd > G_MAXINT || params.totalSize == 0 ||
             params.num_planes > GST_VIDEO_MAX_PLANES) {
             NvBufSurfaceDestroy(out_s);
             return GST_FLOW_ERROR;
@@ -899,6 +900,50 @@ static GstNvHipScratch *gst_nvvideoconvert_private_scratch(GstNvVideoConvert *se
     return self->hip_scratch;
 }
 
+/* Describe one mapped surface slot as a video frame. */
+static gboolean gst_nvvideoconvert_frame_from_surface(NvBufSurface *surface, guint idx,
+                                                      const GstVideoInfo *caps_info,
+                                                      GstVideoFrame *frame)
+{
+    const NvBufSurfaceParams *sp = &surface->surfaceList[idx];
+    GstVideoFormat format = GST_VIDEO_INFO_FORMAT(caps_info);
+    memset(frame, 0, sizeof(*frame));
+    if (sp->colorFormat != nv_fmt_from_gst(format) ||
+        !gst_video_info_set_format(&frame->info, format, sp->width, sp->height) ||
+        GST_VIDEO_INFO_N_PLANES(&frame->info) != sp->planeParams.num_planes)
+        return FALSE;
+    frame->info.colorimetry = caps_info->colorimetry;
+    for (guint p = 0; p < sp->planeParams.num_planes; p++) {
+        frame->data[p] = sp->mappedAddr.addr[p];
+        GST_VIDEO_INFO_PLANE_STRIDE(&frame->info, p) = (gint)sp->planeParams.pitch[p];
+        if (!frame->data[p])
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* CPU conversion between two surfaces, for host NVMM aliases on a machine
+ * without a HIP device. */
+static gboolean gst_nvvideoconvert_convert_surface_host(GstNvVideoConvert *self, NvBufSurface *in_s,
+                                                        NvBufSurface *out_s, guint idx)
+{
+    GstVideoFrame in_f, out_f;
+    if (NvBufSurfaceMap(in_s, (int)idx, -1, NVBUF_MAP_READ) != 0)
+        return FALSE;
+    gboolean ok = FALSE;
+    if (NvBufSurfaceMap(out_s, (int)idx, -1, NVBUF_MAP_WRITE) == 0) {
+        ok = gst_nvvideoconvert_frame_from_surface(in_s, idx, &self->in_info, &in_f) &&
+             gst_nvvideoconvert_frame_from_surface(out_s, idx, &self->out_info, &out_f) &&
+             gst_nv_convert_frame(&in_f, &out_f, &self->src_crop_parsed, &self->dest_crop_parsed,
+                                  self->interpolation_method, self->flip_method,
+                                  self->allow_odd_crop);
+        if (NvBufSurfaceUnMap(out_s, (int)idx, -1) != 0)
+            ok = FALSE;
+    }
+    NvBufSurfaceUnMap(in_s, (int)idx, -1);
+    return ok;
+}
+
 static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self,
                                                          NvBufSurface *in_s, GstBuffer *outbuf,
                                                          gboolean va_ready)
@@ -943,6 +988,9 @@ static GstFlowReturn gst_nvvideoconvert_transform_device(GstNvVideoConvert *self
                 : gst_nv_convert_surface_hip_scratch(
                       scratch, in_s, i, out_s, i, &self->src_crop_parsed, &self->dest_crop_parsed,
                       self->interpolation_method, self->flip_method, self->allow_odd_crop);
+        if (!ok && nvbuf_surface_host_alias_internal(in_s) &&
+            nvbuf_surface_host_alias_internal(out_s))
+            ok = gst_nvvideoconvert_convert_surface_host(self, in_s, out_s, i);
         if (!ok) {
             NvBufSurfaceDestroy(out_s);
             return GST_FLOW_ERROR;

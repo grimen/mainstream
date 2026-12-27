@@ -540,6 +540,59 @@ static void test_nvmm_only_peer_gets_nvmm(void)
     }
 }
 
+/* A device batch gives an NVMM peer a buffer that maps to the composed
+ * one-frame NvBufSurface. Without a GPU both surfaces are host memory, which
+ * MAINSTREAM_CPU_NVMM_ALIAS=1 opts into. */
+static void check_nvmm_descriptor_from_device_batch(guint compute_hw)
+{
+    g_setenv("MAINSTREAM_CPU_NVMM_ALIAS", "1", TRUE);
+    GstElement *tiler = make_tiler();
+    if (!tiler)
+        return;
+    g_object_set(tiler, "rows", 1, "columns", 2, "width", 64, "height", 32, "compute-hw",
+                 compute_hw, NULL);
+    GstPad *sink = gst_element_get_static_pad(tiler, "sink");
+    GstPad *src = gst_element_get_static_pad(tiler, "src");
+    RecvCtx ctx = {.q = g_async_queue_new()};
+    GstPad *push = make_push_pad();
+    GstPad *recv = make_recv_pad_tmpl(&ctx, &nvmm_only_sink_tmpl);
+    CHECK(gst_pad_link(push, sink) == GST_PAD_LINK_OK, "link tiler sink");
+    CHECK(gst_pad_link(src, recv) == GST_PAD_LINK_OK, "link the NVMM peer");
+    CHECK(gst_element_set_state(tiler, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE, "playing");
+    GstCaps *caps = nv12_caps(32, 32);
+    gst_caps_set_features(caps, 0, gst_caps_features_from_string("memory:NVMM"));
+    CHECK(push_preamble(push, caps), "preamble");
+    guint8 yvals[2] = {70, 140};
+    GstBuffer *in = make_batch_nv12(32, 32, 2, yvals, NVBUF_MEM_CUDA_DEVICE);
+    CHECK(in && gst_pad_push(push, in) == GST_FLOW_OK, "push a device batch");
+    GstBuffer *out = wait_buf(ctx.q, 2000);
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    CHECK(out && gst_buffer_map(out, &map, GST_MAP_READ), "map the NVMM output");
+    CHECK(map.size == sizeof(NvBufSurface), "NVMM output maps to a surface descriptor");
+    if (map.size == sizeof(NvBufSurface)) {
+        NvBufSurface *s = (NvBufSurface *)map.data;
+        CHECK(s->numFilled == 1 && s->surfaceList[0].width == 64 && s->surfaceList[0].height == 32,
+              "one composed frame of the output size");
+        CHECK(NvBufSurfaceMap(s, 0, 0, NVBUF_MAP_READ) == 0, "map the composed frame");
+        const guint8 *y = s->surfaceList[0].mappedAddr.addr[0];
+        CHECK(y && y[1] == 70 && y[33] == 140, "both tiles are composed");
+        NvBufSurfaceUnMap(s, 0, 0);
+    }
+    if (map.memory)
+        gst_buffer_unmap(out, &map);
+    if (out)
+        gst_buffer_unref(out);
+    teardown(push, recv, tiler, sink, src, caps, ctx.q);
+    g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+}
+
+/* Auto and GPU; deepstream-test3 asks for the GPU on every discrete-GPU host. */
+static void test_nvmm_descriptor_from_device_batch(void)
+{
+    check_nvmm_descriptor_from_device_batch(0);
+    check_nvmm_descriptor_from_device_batch(1);
+}
+
 /* DeepStream's tiler emits memory:NVMM, and nvdsosd draws on NVMM surfaces,
  * so a peer that takes both memories gets memory:NVMM. */
 static void check_peer_taking_both_gets_nvmm(GstStaticPadTemplate *tmpl, const char *what)
@@ -1447,6 +1500,7 @@ int main(int argc, char **argv)
     test_fixed_nvmm_peer_links();
     test_nvmm_sink_src_is_system_memory();
     test_nvmm_only_peer_gets_nvmm();
+    test_nvmm_descriptor_from_device_batch();
     test_peer_taking_both_gets_nvmm();
     test_show_source_zooms();
     test_yaml_parse_tiler();

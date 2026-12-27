@@ -1090,8 +1090,9 @@ static int dmabuf_descriptor_push(void)
     overlay.surfaceList = (NvBufSurfaceParams *)(guintptr)0x10;
     memcpy(pix, &overlay, sizeof overlay);
     GstHarness *h = gst_harness_new("nvvideoconvert");
-    gst_harness_set_caps_str(h, "video/x-raw,format=RGB,width=4,height=6,framerate=30/1",
-                             "video/x-raw(memory:DMABuf),format=RGB,width=4,height=6,framerate=30/1");
+    gst_harness_set_caps_str(
+        h, "video/x-raw,format=RGB,width=4,height=6,framerate=30/1",
+        "video/x-raw(memory:DMABuf),format=RGB,width=4,height=6,framerate=30/1");
     GstFlowReturn fr = gst_harness_push(h, gst_buffer_new_memdup(pix, sizeof pix));
     gst_harness_teardown(h);
     return fr == want ? 0 : 1;
@@ -1099,12 +1100,13 @@ static int dmabuf_descriptor_push(void)
 
 static void test_element_dmabuf_output_pixels_not_descriptor(void)
 {
-    CHECK(sizeof(guint8[4 * 6 * 3]) == sizeof(NvBufSurface), "RGB 4x6 frame has the descriptor's size");
+    CHECK(sizeof(guint8[4 * 6 * 3]) == sizeof(NvBufSurface),
+          "RGB 4x6 frame has the descriptor's size");
     gchar *argv[] = {(gchar *)g_self, (gchar *)DESCRIPTOR_CHILD_ARG, NULL};
     gint status = -1;
     GError *err = NULL;
-    gboolean spawned = g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL,
-                                    &status, &err);
+    gboolean spawned =
+        g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, &err);
     CHECK(spawned, "re-execute the test for the DMABuf push");
     g_clear_error(&err);
     CHECK(spawned && g_spawn_check_wait_status(status, NULL),
@@ -1171,6 +1173,73 @@ static void test_element_nvmm_output_alias(void)
         }
         gst_buffer_unref(out);
     }
+    gst_harness_teardown(h);
+    g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+}
+
+static void destroy_surface(gpointer data)
+{
+    NvBufSurfaceDestroy(data);
+}
+
+/* A device batch, as nvstreammux emits, converts frame by frame to a device
+ * batch. On a host without a GPU both are host memory under the alias opt-in. */
+static void test_element_nvmm_batch_alias(void)
+{
+    static const guint8 rgb[2][3] = {{0, 0, 255}, {255, 0, 0}};
+    g_setenv("MAINSTREAM_CPU_NVMM_ALIAS", "1", TRUE);
+    NvBufSurfaceCreateParams p = {0};
+    p.width = 8;
+    p.height = 4;
+    p.colorFormat = NVBUF_COLOR_FORMAT_RGBA;
+    p.layout = NVBUF_LAYOUT_PITCH;
+    p.memType = NVBUF_MEM_CUDA_DEVICE;
+    NvBufSurface *in = NULL;
+    CHECK(NvBufSurfaceCreate(&in, 2, &p) == 0, "create a two-frame device batch");
+    if (!in) {
+        g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
+        return;
+    }
+    in->numFilled = 2;
+    CHECK(NvBufSurfaceMap(in, -1, -1, NVBUF_MAP_WRITE) == 0, "map the batch");
+    for (guint i = 0; i < 2; i++)
+        for (guint y = 0; y < 4; y++)
+            for (guint x = 0; x < 8; x++) {
+                guint8 *px = (guint8 *)in->surfaceList[i].mappedAddr.addr[0] +
+                             y * in->surfaceList[i].planeParams.pitch[0] + x * 4;
+                memcpy(px, rgb[i], 3);
+                px[3] = 255;
+            }
+    NvBufSurfaceSyncForDevice(in, -1, -1);
+    NvBufSurfaceUnMap(in, -1, -1);
+
+    GstHarness *h = gst_harness_new("nvvideoconvert");
+    gst_harness_set_caps_str(
+        h, "video/x-raw(memory:NVMM),format=RGBA,width=8,height=4,framerate=30/1",
+        "video/x-raw(memory:NVMM),format=I420,width=8,height=4,framerate=30/1");
+    GstBuffer *buf =
+        gst_buffer_new_wrapped_full(0, in, sizeof(*in), 0, sizeof(*in), in, destroy_surface);
+    CHECK(gst_harness_push(h, buf) == GST_FLOW_OK, "push the batch");
+    GstBuffer *out = gst_harness_try_pull(h);
+    NvBufSurface *s = out ? gst_nv_convert_peek_surface(out) : NULL;
+    CHECK(s && s->numFilled == 2, "both frames are converted");
+    if (s && s->numFilled == 2 && NvBufSurfaceMap(s, -1, -1, NVBUF_MAP_READ) == 0) {
+        NvBufSurfaceSyncForCpu(s, -1, -1);
+        for (guint i = 0; i < 2; i++) {
+            int eY, eU, eV;
+            ref_rgb_to_yuv(rgb[i][0], rgb[i][1], rgb[i][2], &eY, &eU, &eV);
+            const NvBufSurfaceParams *sp = &s->surfaceList[i];
+            const guint8 *Y = sp->mappedAddr.addr[0];
+            const guint8 *U = sp->mappedAddr.addr[1];
+            const guint8 *V = sp->mappedAddr.addr[2];
+            CHECK(near(Y[3 * sp->planeParams.pitch[0] + 7], eY, 1) && near(U[0], eU, 1) &&
+                      near(V[0], eV, 1),
+                  "each slot holds its own converted colour");
+        }
+        NvBufSurfaceUnMap(s, -1, -1);
+    }
+    if (out)
+        gst_buffer_unref(out);
     gst_harness_teardown(h);
     g_unsetenv("MAINSTREAM_CPU_NVMM_ALIAS");
 }
@@ -1464,6 +1533,7 @@ int main(int argc, char **argv)
     test_element_raw_frame_sized_like_descriptor();
     test_element_dmabuf_output_pixels_not_descriptor();
     test_element_nvmm_output_alias();
+    test_element_nvmm_batch_alias();
     test_element_nvmm_output_formats();
     test_element_device_output_needs_device();
     test_element_dmabuf_input();

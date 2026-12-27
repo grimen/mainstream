@@ -17,6 +17,3 @@ foreach(_api flow pipeline)
     set_tests_properties(pyservicemaker_analytics_${_api} PROPERTIES
         TIMEOUT 240 SKIP_REGULAR_EXPRESSION "(^|\\n)SKIP: " SKIP_RETURN_CODE 77)
 endforeach()
-# A HIP build cannot allocate device surfaces on a host without an AMD GPU, so
-# the Flow sample fails there. Run it with the GPU tests until the runtime handles that host.
-set_tests_properties(pyservicemaker_analytics_flow PROPERTIES LABELS hardware)

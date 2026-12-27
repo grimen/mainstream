@@ -248,6 +248,37 @@ static void live_del(NvBufBatch *b)
     pthread_mutex_unlock(&g_mu);
 }
 
+/* MAINSTREAM_CPU_NVMM_ALIAS=1 opts a host without a HIP device into CUDA_*
+ * surfaces held in host memory, so applications that expect device batches can
+ * run on the CPU. Without it, and for every other HIP failure, creation fails. */
+static bool use_host_alias(const NvBufSurfaceCreateParams *params)
+{
+    const char *value = getenv("MAINSTREAM_CPU_NVMM_ALIAS");
+    if (!params || !value || strcmp(value, "1") != 0)
+        return false;
+    switch (params->memType) {
+        case NVBUF_MEM_DEFAULT:
+        case NVBUF_MEM_CUDA_DEVICE:
+        case NVBUF_MEM_CUDA_PINNED:
+        case NVBUF_MEM_CUDA_UNIFIED:
+            break;
+        default:
+            return false;
+    }
+#ifdef MAINSTREAM_HAVE_HIP
+    int current;
+    return hipGetDevice(&current) == hipErrorNoDevice;
+#else
+    return true;
+#endif
+}
+
+int nvbuf_surface_host_alias_internal(NvBufSurface *surf)
+{
+    const NvBufBatch *b = nvbuf_batch_from_pub(surf);
+    return b && b->host_alias;
+}
+
 static int memtype_supported(NvBufSurfaceMemType t)
 {
     switch (t) {
@@ -296,7 +327,7 @@ static int fill_params(NvBufSurfaceParams *sp, const NvBufSurfaceCreateParams *p
 }
 
 static int alloc_linear_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurfaceCreateParams *p,
-                             uint32_t align, uint32_t count)
+                             uint32_t align, uint32_t count, bool host_alias)
 {
     NvBufSurfacePlaneParams pp;
     uint32_t total;
@@ -323,7 +354,7 @@ static int alloc_linear_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurface
     void *mem = NULL;
 #ifdef MAINSTREAM_HAVE_HIP
     int saved = 0;
-    if (p->memType != NVBUF_MEM_SYSTEM) {
+    if (p->memType != NVBUF_MEM_SYSTEM && !host_alias) {
         if (hipGetDevice(&saved) != hipSuccess || hipSetDevice((int)p->gpuId) != hipSuccess)
             return -1;
         hipError_t rc;
@@ -348,6 +379,8 @@ static int alloc_linear_item(NvBufItem *it, NvBufSurfaceParams *sp, NvBufSurface
         it->device_only = p->memType == NVBUF_MEM_CUDA_DEVICE;
     }
     else
+#else
+    (void)host_alias;
 #endif
         if (posix_memalign(&mem, 64, bytes) != 0)
         return -1;
@@ -409,7 +442,7 @@ static int alloc_va_item(NvBufBatch *b, NvBufItem *it, NvBufSurfaceParams *sp,
 #endif
 
 static int create_batch(NvBufSurface **out, uint32_t batchSize,
-                        const NvBufSurfaceCreateParams *input, uint32_t align)
+                        const NvBufSurfaceCreateParams *input, uint32_t align, bool host_alias)
 {
     if (!out || !input || batchSize == 0)
         return -1;
@@ -417,7 +450,7 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
     NvBufSurfaceCreateParams *params = &local;
     NvBufSurfaceMemType mt = resolve_memtype(params->memType);
     params->memType = mt;
-    if (!memtype_supported(params->memType))
+    if (!host_alias && !memtype_supported(params->memType))
         return -1;
     if (!params->size && params->layout != NVBUF_LAYOUT_PITCH)
         return -1;
@@ -434,6 +467,7 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
     init_owner(b);
     b->refs = 1;
     b->nitem = batchSize;
+    b->host_alias = host_alias;
     b->items = calloc(batchSize, sizeof(NvBufItem));
     b->pub.surfaceList = calloc(batchSize, sizeof(NvBufSurfaceParams));
     if (!b->items || !b->pub.surfaceList) {
@@ -453,7 +487,8 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
 
     /* VA supplies shareable DMABUF images. Raw buffers and caller-mandated
      * contiguous/unpadded storage need HIP's linear allocator instead. */
-    int linear = mt != NVBUF_MEM_CUDA_DEVICE || params->size || params->isContiguous || align == 2;
+    int linear = host_alias || mt != NVBUF_MEM_CUDA_DEVICE || params->size ||
+                 params->isContiguous || align == 2;
 #ifdef MAINSTREAM_HAVE_VA
     /* VA RGBX/BGRX are four-byte formats, never packed RGB/BGR. Formats
      * without an exact seam representation use native HIP storage. */
@@ -478,7 +513,7 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
         }
         else if (linear) {
             rc = alloc_linear_item(&b->items[i], &b->pub.surfaceList[i], params, align,
-                                   params->isContiguous ? batchSize : 1);
+                                   params->isContiguous ? batchSize : 1, host_alias);
 #ifdef MAINSTREAM_HAVE_VA
         }
         else {
@@ -502,15 +537,16 @@ static int create_batch(NvBufSurface **out, uint32_t batchSize,
 static int create_on_device(NvBufSurface **surf, uint32_t batchSize,
                             const NvBufSurfaceCreateParams *params, uint32_t align)
 {
+    bool host_alias = use_host_alias(params);
 #ifdef MAINSTREAM_HAVE_HIP
     int saved = 0;
-    int select =
-        params && params->memType != NVBUF_MEM_SYSTEM && memtype_supported(params->memType);
+    int select = !host_alias && params && params->memType != NVBUF_MEM_SYSTEM &&
+                 memtype_supported(params->memType);
     if (select && (params->gpuId > INT_MAX || hipGetDevice(&saved) != hipSuccess ||
                    hipSetDevice((int)params->gpuId) != hipSuccess))
         return -1;
 #endif
-    int rc = create_batch(surf, batchSize, params, align);
+    int rc = create_batch(surf, batchSize, params, align, host_alias);
 #ifdef MAINSTREAM_HAVE_HIP
     if (select)
         (void)hipSetDevice(saved);
@@ -566,7 +602,8 @@ static int destroy_owned(NvBufSurface *surf)
         return 0;
 #ifdef MAINSTREAM_HAVE_HIP
     int original = 0;
-    int selected = surf->memType != NVBUF_MEM_SYSTEM && hipGetDevice(&original) == hipSuccess;
+    int selected = !b->host_alias && surf->memType != NVBUF_MEM_SYSTEM &&
+                   hipGetDevice(&original) == hipSuccess;
     if (selected)
         (void)hipSetDevice((int)surf->gpuId);
 #endif
@@ -855,8 +892,10 @@ int NvBufSurfaceCopy(NvBufSurface *srcSurf, NvBufSurface *dstSurf)
 {
     if (!srcSurf || !dstSurf || srcSurf->batchSize != dstSurf->batchSize)
         return -1;
-    const int src_device = srcSurf->memType == NVBUF_MEM_CUDA_DEVICE;
-    const int dst_device = dstSurf->memType == NVBUF_MEM_CUDA_DEVICE;
+    const int src_device =
+        srcSurf->memType == NVBUF_MEM_CUDA_DEVICE && !nvbuf_surface_host_alias_internal(srcSurf);
+    const int dst_device =
+        dstSurf->memType == NVBUF_MEM_CUDA_DEVICE && !nvbuf_surface_host_alias_internal(dstSurf);
 #ifndef MAINSTREAM_HAVE_HIP
     if (src_device || dst_device)
         return -1;
@@ -1026,7 +1065,7 @@ int NvBufSurfaceSyncForCpu(NvBufSurface *surf, int index, int plane)
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
 #ifdef MAINSTREAM_HAVE_HIP
-    if (surf->memType != NVBUF_MEM_SYSTEM) {
+    if (surf->memType != NVBUF_MEM_SYSTEM && !b->host_alias) {
 #ifdef MAINSTREAM_HAVE_VA
         if (!b->items[lo].va && sync_linear_hip(surf) != 0)
             return -1;
@@ -1077,7 +1116,7 @@ int NvBufSurfaceSyncForDevice(NvBufSurface *surf, int index, int plane)
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;
 #ifdef MAINSTREAM_HAVE_HIP
-    if (surf->memType != NVBUF_MEM_SYSTEM) {
+    if (surf->memType != NVBUF_MEM_SYSTEM && !b->host_alias) {
 #ifdef MAINSTREAM_HAVE_VA
         if (!b->items[lo].va && sync_linear_hip(surf) != 0)
             return -1;
@@ -1473,7 +1512,7 @@ int NvBufSurfaceMapCudaBuffer(NvBufSurface *surf, int index)
         return -1;
 #ifdef MAINSTREAM_HAVE_HIP
     NvBufBatch *b = nvbuf_batch_from_pub(surf);
-    if (!b)
+    if (!b || b->host_alias)
         return -1;
     uint32_t lo = (index == -1) ? 0 : (uint32_t)index;
     uint32_t hi = (index == -1) ? surf->batchSize : (uint32_t)index + 1;

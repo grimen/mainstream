@@ -149,6 +149,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
         target_link_options(test_allocate_rollback PRIVATE "-Wl,--wrap=${symbol}")
     endforeach()
     add_test(NAME surface_allocate_rollback COMMAND test_allocate_rollback)
+
+    # Host-memory device surfaces when ROCm reports no device.
+    add_executable(test_host_alias test_host_alias.c)
+    target_link_libraries(test_host_alias PRIVATE nvbufsurface)
+    target_include_directories(test_host_alias PRIVATE ${SURFACE_TEST_HIP_INCLUDE})
+    target_compile_definitions(test_host_alias PRIVATE __HIP_PLATFORM_AMD__=1)
+    target_compile_options(test_host_alias PRIVATE -Wall -Wextra -Werror)
+    target_link_options(test_host_alias PRIVATE "-Wl,--wrap=hipGetDevice")
+    add_test(NAME surface_host_alias COMMAND test_host_alias)
 endif()
 
 get_target_property(SURFACE_DEFINITIONS nvbufsurface COMPILE_DEFINITIONS)

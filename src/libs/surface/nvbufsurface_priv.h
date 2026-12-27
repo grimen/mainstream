@@ -37,6 +37,7 @@ typedef struct NvBufBatch {
     int (*owner_egl_unmap)(NvBufSurface *, int);
     unsigned int refs; /* atomically accessed; layout shared with HIP C++ code */
     uint32_t nitem;
+    bool host_alias; /* CUDA_* batch in host memory: MAINSTREAM_CPU_NVMM_ALIAS */
     NvBufItem *items;
 #ifdef MAINSTREAM_HAVE_VA
     NvVaBackend *va_backend;
@@ -48,6 +49,8 @@ typedef struct NvBufBatch {
 NvBufBatch *nvbuf_batch_from_pub(NvBufSurface *s);
 int nvbuf_surface_ref_internal(NvBufSurface *s);
 int nvbuf_surface_unique_internal(NvBufSurface *s);
+/* Nonzero when a CUDA_* surface is host memory under MAINSTREAM_CPU_NVMM_ALIAS. */
+int nvbuf_surface_host_alias_internal(NvBufSurface *s);
 uint32_t nvbuf_surface_live_count(void);
 
 int nvbuf_format_planes(NvBufSurfaceColorFormat fmt, uint32_t w, uint32_t h, uint32_t align,
