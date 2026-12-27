@@ -52,6 +52,22 @@ jobs:
       - name: Check for Closed Library Links
         run: python3 tools/check-link-edges.py src/ docs/audit/CLOSED-SET.md
 
+  quickstart:
+    name: CPU / Quick Start Without ROCm
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install Git
+        run: apt-get update -qq && apt-get install -y -qq git
+      - name: Check Out Source
+        uses: actions/checkout@v5
+      - name: Build the Runtime
+        run: |
+          sh scripts/install-cpu-deps.sh
+          ./mainstream setup
+      - name: Run the CPU Demo
+        run: ./mainstream quickstart --yes
+
   unit:
     name: CPU / Unit Tests
     runs-on: ubuntu-24.04
@@ -199,13 +215,14 @@ jobs:
   required:
     name: CPU / Required Checks
     if: always()
-    needs: [lint, boundary, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity, coverage]
+    needs: [lint, boundary, quickstart, unit, conformance, native-samples, python-samples, service-maker-samples, bindings, parity, coverage]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify Every CPU Check Passed
         env:
           LINT: ${{ needs.lint.result }}
           BOUNDARY: ${{ needs.boundary.result }}
+          QUICKSTART: ${{ needs.quickstart.result }}
           UNIT: ${{ needs.unit.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           NATIVE_SAMPLES: ${{ needs['native-samples'].result }}
@@ -215,8 +232,8 @@ jobs:
           PARITY: ${{ needs.parity.result }}
           COVERAGE: ${{ needs.coverage.result }}
         run: |
-          printf 'lint=%s boundary=%s unit=%s conformance=%s native=%s python=%s service-maker=%s bindings=%s parity=%s coverage=%s\n' \
-            "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"
-          for result in "$LINT" "$BOUNDARY" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"; do
+          printf 'lint=%s boundary=%s quickstart=%s unit=%s conformance=%s native=%s python=%s service-maker=%s bindings=%s parity=%s coverage=%s\n' \
+            "$LINT" "$BOUNDARY" "$QUICKSTART" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"
+          for result in "$LINT" "$BOUNDARY" "$QUICKSTART" "$UNIT" "$CONFORMANCE" "$NATIVE_SAMPLES" "$PYTHON_SAMPLES" "$SERVICE_MAKER_SAMPLES" "$BINDINGS" "$PARITY" "$COVERAGE"; do
             test "$result" = success || exit 1
           done

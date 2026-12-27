@@ -3282,6 +3282,7 @@ static long since_ms(const struct timespec *then)
            (long)(now.tv_nsec - then->tv_nsec) / 1000000L;
 }
 
+#ifdef NVDSNMOS_HAVE_AVAHI
 static int csv_has(const char *list, const char *tok)
 {
     size_t n;
@@ -3298,6 +3299,7 @@ static int csv_has(const char *list, const char *tok)
     }
     return 0;
 }
+#endif
 
 static void reg_use(struct NmosImpl *im, int i)
 {

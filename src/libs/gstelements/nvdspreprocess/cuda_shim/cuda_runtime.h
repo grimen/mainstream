@@ -4,6 +4,9 @@
  * HIP launch API; g++ translation units see the host API only. */
 #pragma once
 #include <stddef.h>
+/* Without ROCm there is nothing to map: the frozen header's own cudaStream_t is
+ * enough for the host sources that include this. */
+#if __has_include(<hip/hip_runtime_api.h>)
 #if defined(__HIPCC__)
 #include <hip/hip_runtime.h>
 #else
@@ -59,3 +62,4 @@ static inline cudaError_t cudaFree(void *ptr)
 {
     return hipFree(ptr);
 }
+#endif

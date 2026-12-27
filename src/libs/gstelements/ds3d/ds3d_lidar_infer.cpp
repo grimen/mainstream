@@ -11,7 +11,10 @@
 #include <string>
 #include <vector>
 
+#if __has_include(<migraphx/migraphx.h>)
+#define DS3D_HAVE_MIGRAPHX 1
 #include <migraphx/migraphx.h>
+#endif
 
 #include <gst/gst.h>
 
@@ -24,6 +27,7 @@
 
 #include "lidar_postprocess.hpp"
 
+#ifdef DS3D_HAVE_MIGRAPHX
 namespace {
 
 using ParseOnnx = migraphx_status (*)(migraphx_program_t *, const char *, migraphx_onnx_options_t);
@@ -312,3 +316,12 @@ done:
         api->shape_destroy(count_shape);
     return ok ? TRUE : FALSE;
 }
+#else
+/* Built without ROCm: an onnx_file cannot run, so the filter reports failure. */
+extern "C" gboolean gst_nvds3d_lidar_infer(GstBuffer *buf, const GstNvDs3dCfg *cfg)
+{
+    if (buf && cfg && cfg->onnx_file[0])
+        g_printerr("lidar inference needs MIGraphX; this build has none\n");
+    return FALSE;
+}
+#endif
