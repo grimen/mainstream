@@ -54,11 +54,12 @@ NanoSAM is marked unsupported in the catalog: its canonical mask decoder
 requires a TensorRT engine through Torch-TensorRT, and Mainstream has no HIP
 implementation of that decoder.
 
-On the current RX 7900 XT host, the `uridecodebin` sample's default VA HEVC
-path is blocked by a VCN ring reset when the encoder reopens after its
-one-frame probe. The same reset reproduced with stock GStreamer VA elements
-and no Mainstream plugins. A diagnostic using software HEVC produced 61 frames
-and a video artifact. [Hardware failure #1214](https://github.com/grimen/mainstream/issues/1214)
+The `uridecodebin` sample encodes HEVC on the VCN. Savant first checks the
+encoder with a one-frame session, and on the RX 7900 XT (Mesa 26.3.1) a VA encode
+session begun after the process's last one was closed resets the VCN ring, with
+stock GStreamer VA elements too. Mainstream's encoder keeps the last session open
+until the next one has coded a frame, which avoids the reset.
+[Hardware failure #1214](https://github.com/grimen/mainstream/issues/1214)
 
 The USB sample uses the host's physical Logitech BRIO MJPEG camera. RTSP samples
 use local MediaMTX instances and Savant's actual RTSP adapters. Etcd, Kafka,
