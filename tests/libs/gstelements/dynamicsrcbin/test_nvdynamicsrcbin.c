@@ -278,8 +278,10 @@ static void test_buffer_list_tagging(void)
     gst_bin_add_many(GST_BIN(pipe), bin, sink, NULL);
     CHECK(gst_element_link(bin, sink), "link bin -> fakesink");
     g_signal_emit_by_name(bin, "add-source", "videotestsrc", 42);
-    CHECK(gst_element_set_state(pipe, GST_STATE_PAUSED) != GST_STATE_CHANGE_FAILURE,
-          "buflist PAUSED");
+    /* PLAYING, so the sink drains the queue. In PAUSED, videotestsrc can fill its
+     * two slots first, and the push below then blocks this thread for good. */
+    CHECK(gst_element_set_state(pipe, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "buflist PLAYING");
     GstElement *child = gst_bin_get_by_name(GST_BIN(bin), "dynsrc_42");
     if (child) {
         GstPad *srcpad = gst_element_get_static_pad(child, "src");
