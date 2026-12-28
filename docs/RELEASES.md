@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/grimen/mainstream/compare/v0.1.0...v0.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **nvdsudp:** let a receiver stop right after it started ([#31](https://github.com/grimen/mainstream/issues/31)) ([b25e56b](https://github.com/grimen/mainstream/commit/b25e56bc28ca613402c530d05499682845f91e07))
+
 ## 0.1.0 (2026-12-27)
 
 
