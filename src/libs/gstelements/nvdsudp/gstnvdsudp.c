@@ -14,6 +14,7 @@
 #include "udp_gio.h"
 
 #include <gio/gio.h>
+#include <gst/base/gstbasesrc.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -281,6 +282,66 @@ static gboolean gst_nv_dsudpsrc_apply_stale(GstNvDsUdpSrcWrap *self)
     return gst_element_set_state(self->inner, GST_STATE_READY) != GST_STATE_CHANGE_FAILURE;
 }
 
+/* udpsrc replaces its cancellable in unlock_stop, on the streaming thread, while a stop
+ * cancels it in unlock. Before GStreamer 1.24.10 nothing keeps the two apart, so a
+ * receiver stopped right after it started could use a freed cancellable and crash. In
+ * every version the replacement can also drop the cancel, and the stop then hangs. This
+ * subclass runs the two one at a time, and keeps the cancel once a stop has begun (see
+ * gst_nv_dsudp_gio_src_unlock_stop). */
+static GMutex g_udpsrc_unlock_mutex;
+static GstBaseSrcClass *g_udpsrc_parent;
+
+static gboolean safe_udpsrc_unlock(GstBaseSrc *bsrc)
+{
+    gboolean ok;
+    g_mutex_lock(&g_udpsrc_unlock_mutex);
+    ok = g_udpsrc_parent->unlock(bsrc);
+    g_mutex_unlock(&g_udpsrc_unlock_mutex);
+    return ok;
+}
+
+static gboolean safe_udpsrc_unlock_stop(GstBaseSrc *bsrc)
+{
+    gboolean ok = TRUE;
+    g_mutex_lock(&bsrc->live_lock);
+    if (bsrc->live_running) {
+        g_mutex_lock(&g_udpsrc_unlock_mutex);
+        ok = g_udpsrc_parent->unlock_stop(bsrc);
+        g_mutex_unlock(&g_udpsrc_unlock_mutex);
+    }
+    g_mutex_unlock(&bsrc->live_lock);
+    return ok;
+}
+
+static void safe_udpsrc_class_init(gpointer klass, gpointer data)
+{
+    GstBaseSrcClass *base = GST_BASE_SRC_CLASS(klass);
+    (void)data;
+    g_udpsrc_parent = g_type_class_peek_parent(klass);
+    base->unlock = safe_udpsrc_unlock;
+    base->unlock_stop = safe_udpsrc_unlock_stop;
+}
+
+static GstElement *make_udpsrc(void)
+{
+    static gsize safe_type;
+    GstElement *plain = gst_element_factory_make("udpsrc", "udpsrc");
+    GstElement *safe;
+    if (!plain || g_strcmp0(G_OBJECT_TYPE_NAME(plain), "GstUDPSrc") != 0)
+        return plain;
+    if (g_once_init_enter(&safe_type)) {
+        GTypeQuery q;
+        g_type_query(G_OBJECT_TYPE(plain), &q);
+        g_once_init_leave(
+            &safe_type, g_type_register_static_simple(G_OBJECT_TYPE(plain), "GstNvDsUdpSrcReceiver",
+                                                      q.class_size, safe_udpsrc_class_init,
+                                                      q.instance_size, NULL, 0));
+    }
+    safe = g_object_new(safe_type, "name", "udpsrc", NULL);
+    gst_object_unref(plain);
+    return safe;
+}
+
 static void gst_nv_dsudpsrc_teardown(GstNvDsUdpSrcWrap *self)
 {
     if (self->ghost_src && GST_IS_GHOST_PAD(self->ghost_src))
@@ -294,7 +355,7 @@ static gboolean gst_nv_dsudpsrc_build(GstNvDsUdpSrcWrap *self)
     if (self->built)
         return TRUE;
     if (have_factory("udpsrc"))
-        self->inner = gst_element_factory_make("udpsrc", "udpsrc");
+        self->inner = make_udpsrc();
     else
         self->inner = gst_nv_dsudp_gio_src_new();
     if (!self->inner)

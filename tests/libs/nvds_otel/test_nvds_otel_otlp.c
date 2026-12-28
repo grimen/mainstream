@@ -1276,6 +1276,22 @@ static void test_periodic_and_flush(void)
     CHECK(ok, "every periodic payload is valid JSON");
     sink_stop(&s);
 
+    /* 999 ms ends in the next clock second for all but 1 ms of every second, so
+     * the deadline has to carry into the seconds: the export still waits for
+     * the whole interval and then arrives. */
+    if (sink_start(&s, 200) != 0) {
+        CHECK(0, "sink");
+        return;
+    }
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/v1/metrics", s.port);
+    t = mono_ms();
+    ctx = start_with(url, NULL, 999);
+    nvds_otel_set_stream_fps(ctx, 0, 20.0);
+    CHECK(sink_wait(&s, 1, 5000), "export_interval_ms=999 exports without manual call");
+    CHECK(mono_ms() - t >= 990, "export_interval_ms=999 waits for the interval");
+    nvds_otel_stop(ctx);
+    sink_stop(&s);
+
     /* Long interval: nothing before stop; stop flushes the latest values. */
     if (sink_start(&s, 200) != 0) {
         CHECK(0, "sink");

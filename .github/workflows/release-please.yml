@@ -26,14 +26,15 @@ jobs:
         if: steps.release.outputs.prs_created == 'true'
         uses: actions/checkout@v5
         with:
-          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          ref: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
           fetch-depth: 0
           filter: blob:none
       - name: Fix Old Issue Numbers in Release Notes
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ fromJSON(steps.release.outputs.pr).number }}
+          # Read even when this step is skipped, and then there is no pull request.
+          PR: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
         run: |
           body=$RUNNER_TEMP/release-body.md
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body > "$body"

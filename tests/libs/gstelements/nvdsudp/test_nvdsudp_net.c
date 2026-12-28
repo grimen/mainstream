@@ -1163,6 +1163,33 @@ static void test_gio_elements_follow_udp_names(void)
     gst_caps_unref(caps);
 }
 
+static gpointer start_stop_thread(gpointer data)
+{
+    (void)data;
+    for (int i = 0; i < 300; i++) {
+        Pipe rx;
+        if (!rx_open(&rx, "address=127.0.0.1 port=0") || play(&rx) == GST_STATE_CHANGE_FAILURE) {
+            pipe_free(&rx);
+            return GINT_TO_POINTER(1);
+        }
+        if (i % 3)
+            g_usleep((gulong)(i % 50) * 10);
+        pipe_free(&rx);
+    }
+    return NULL;
+}
+
+/* A receiver may be stopped at any time, also right after it was started, while its
+ * streaming thread is still starting up. More threads than cores widen the window. */
+static void test_src_stop_right_after_start(void)
+{
+    GThread *threads[8];
+    for (guint i = 0; i < G_N_ELEMENTS(threads); i++)
+        threads[i] = g_thread_new("start-stop", start_stop_thread, NULL);
+    for (guint i = 0; i < G_N_ELEMENTS(threads); i++)
+        CHECK(g_thread_join(threads[i]) == NULL, "receiver starts and stops");
+}
+
 static void hide_feature(const char *name)
 {
     GstRegistry *reg = gst_registry_get();
@@ -1205,6 +1232,7 @@ int main(int argc, char **argv)
     test_src_reconfigure_in_null();
     test_src_props_while_running();
     test_src_uri_writes_race_queries();
+    test_src_stop_right_after_start();
     test_src_rivermax_props_store();
     test_multicast_loop();
     test_sink_sends_datagrams();
